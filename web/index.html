@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>シフト管理</title>
+<link rel="stylesheet" href="style.css?v=20261215">
+</head>
+<body>
+<div id="message" class="message-page" hidden></div>
+<div id="app" hidden>
+  <header class="topbar">
+    <div class="topbar-row">
+      <div class="seg" id="storeSeg" role="group" aria-label="店舗">
+        <button type="button" data-store="ikebukuro">池袋</button>
+        <button type="button" data-store="sannomiya">三宮</button>
+      </div>
+      <div class="period-nav">
+        <button type="button" id="prevPeriod" aria-label="前の期間">◀</button>
+        <span id="periodLabel" class="period-label"></span>
+        <button type="button" id="nextPeriod" aria-label="次の期間">▶</button>
+      </div>
+      <div class="seg" id="viewSeg" role="group" aria-label="表示">
+        <button type="button" data-view="draft">作成中</button>
+        <button type="button" data-view="final">確定</button>
+      </div>
+      <span class="spacer"></span>
+      <span id="saveStatus" class="save-status" role="status"></span>
+    </div>
+    <div class="topbar-row">
+      <button type="button" id="btnHope">希望を読み込む</button>
+      <button type="button" id="btnStaff">スタッフ</button>
+      <button type="button" id="btnCopy">LINE用にコピー</button>
+      <span class="spacer"></span>
+      <span id="confirmedChip" class="chip" hidden></span>
+      <button type="button" id="btnConfirm" class="primary">確定する</button>
+    </div>
+  </header>
+  <div id="banner" class="banner" hidden></div>
+  <div class="layout">
+    <main class="grid-area">
+      <div id="gridWrap" class="grid-wrap" tabindex="-1"></div>
+    </main>
+    <aside id="panel" class="panel">
+      <button type="button" id="panelToggle" class="panel-toggle" aria-expanded="true">チェック結果を閉じる</button>
+      <div id="panelBody" class="panel-body"></div>
+    </aside>
+  </div>
+</div>
+<div id="editor" class="editor" hidden role="dialog" aria-label="シフトの入力"></div>
+<div id="modal" class="modal" hidden></div>
+<div id="toast" class="toast" hidden role="status"></div>
+<script src="config.js?v=20261215"></script>
+<script src="rules.js?v=20261215"></script>
+<script src="api.js?v=20261215"></script>
+<script src="app.js?v=20261215"></script>
+</body>
+</html>

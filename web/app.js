@@ -1,0 +1,873 @@
+/*
+ * OAK シフト 管理画面
+ * 構成：1 道具 / 2 状態 / 3 起動 / 4 読み込み・判定 / 5 画面の描画（上の帯・表・チェック欄）
+ *       6 入力ポップアップ / 7 保存・確定・コピー / 8 ダイアログ / 9 イベント
+ */
+(function () {
+  'use strict';
+  var R = window.OakRules, A = window.OakApi;
+
+  /* ================= 1 道具 ================= */
+  var TYPE_LABEL = { early: '早', mid: '中', late: '遅', through: '通' };
+  var WD = ['日', '月', '火', '水', '木', '金', '土'];
+  var STORE_NAME = { ikebukuro: '池袋', sannomiya: '三宮' };
+  var RANK = { block: 3, reason: 2, warn: 1 };
+  var LV_CLASS = { block: 'ob', reason: 'or', warn: 'ow' };
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function fmt(m) { return R.fmtTime(m); }
+  function hoursText(min) { return String(R.minToHours(min)); }
+  function wdOf(date) { return WD[R.dow(date)]; }
+  function dayLabel(date) { return R.md(date) + '(' + wdOf(date) + ')'; }
+  function periodLabel(p) { return p.slice(0, 4) + '年' + (+p.slice(5, 7)) + '月 ' + (p.slice(8) === '1' ? '前半' : '後半'); }
+  function shiftPeriod(p, dir) {
+    var ym = p.slice(0, 7), h = p.slice(8);
+    if (dir > 0) {
+      if (h === '1') return ym + '-2';
+      var y = +ym.slice(0, 4), m = +ym.slice(5, 7) + 1;
+      if (m > 12) { m = 1; y++; }
+      return y + '-' + pad2(m) + '-1';
+    }
+    if (h === '2') return ym + '-1';
+    return R.prevMonth(ym) + '-2';
+  }
+  function fmtJst(iso) {
+    var d = new Date(iso); if (isNaN(d.getTime())) return '';
+    var j = new Date(d.getTime() + 9 * 3600 * 1000);
+    return (j.getUTCMonth() + 1) + '/' + j.getUTCDate() + ' ' + j.getUTCHours() + ':' + pad2(j.getUTCMinutes());
+  }
+  function fmtJstTime(iso) { var s = fmtJst(iso); return s ? s.split(' ')[1] : ''; }
+
+  var toastTimer = null;
+  function toast(text, kind, ms) {
+    var el = $('toast');
+    el.textContent = text; el.className = 'toast ' + (kind || ''); el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.hidden = true; }, ms || 3500);
+  }
+
+  /* ================= 2 状態 ================= */
+  var S = {
+    api: null, local: false,
+    store: 'ikebukuro', period: '', view: 'draft',
+    staff: [], allStaff: [], shifts: [], final: [], hopes: [],
+    info: { rev: 0, status: 'draft', overrides: {}, confirmedAt: '' },
+    prevMonthMin: {}, settings: null, overrides: {}, baseRev: 0,
+    dates: [], idx: {}, hopeIdx: {}, cells: {},
+    check: { issues: [], canConfirm: false, blockingCount: 0 },
+    loading: false, loadSeq: 0, loadError: '',
+    sel: null, ed: null, hl: '',
+    dirty: false, saveTimer: null, saveChain: null, saveState: '', conflict: false,
+    panelOpen: true
+  };
+
+  /* ================= 3 起動 ================= */
+  function showMessage(text) {
+    var m = $('message'); m.textContent = text; m.hidden = false; $('app').hidden = true;
+  }
+
+  function boot() {
+    var qs = new URLSearchParams(location.search);
+    var cfg = window.OAK_SHIFT_CONFIG || {};
+    if (qs.get('local') === '1') {
+      S.api = new A.LocalApi(); S.local = true;
+    } else {
+      var key = qs.get('k');
+      if (key) {
+        try { localStorage.setItem('oakShiftKey', key); } catch (e) { /* 保存できなくても続ける */ }
+        qs.delete('k');
+        var rest = qs.toString();
+        history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+      } else {
+        try { key = localStorage.getItem('oakShiftKey'); } catch (e2) { key = ''; }
+      }
+      if (!key) { showMessage('このページを開くための鍵がありません。管理者から届いたリンクをもう一度開いてください。'); return; }
+      if (!cfg.apiUrl) { showMessage('保存先がまだ設定されていません。設定が済むまでお待ちください。'); return; }
+      S.api = new A.RemoteApi(cfg.apiUrl, key);
+    }
+    $('app').hidden = false;
+    S.period = A.defaultPeriod();
+    S.dates = R.periodDates(S.period);
+    bindEvents();
+    load();
+  }
+
+  /* ================= 4 読み込み・判定 ================= */
+  function storeIds() {
+    var m = {}; S.staff.forEach(function (p) { if (p.store === S.store) m[p.id] = true; }); return m;
+  }
+  function staffById(id) {
+    for (var i = 0; i < S.staff.length; i++) if (S.staff[i].id === id) return S.staff[i];
+    return null;
+  }
+  function rows() {
+    return S.staff.filter(function (p) { return p.store === S.store && p.active !== false; })
+      .sort(function (a, b) { return (a.order - b.order) || String(a.name).localeCompare(String(b.name), 'ja'); });
+  }
+  function reindex() {
+    S.idx = {}; S.shifts.forEach(function (s) { S.idx[s.staffId + '|' + s.date] = s; });
+    S.hopeIdx = {}; S.hopes.forEach(function (h) { S.hopeIdx[h.staffId + '|' + h.date] = h.value; });
+  }
+  function getShift(id, date) { return S.idx[id + '|' + date] || null; }
+  function periodStoreShifts(list) {
+    var ids = storeIds();
+    return list.filter(function (s) { return ids[s.staffId] && S.dates.indexOf(s.date) >= 0; });
+  }
+  function shiftsForView() {
+    if (S.view === 'draft') return S.shifts;
+    var ids = storeIds(), dates = S.dates;
+    return S.shifts.filter(function (s) { return !(ids[s.staffId] && dates.indexOf(s.date) >= 0); }).concat(S.final);
+  }
+  function recheck() {
+    S.check = R.check({
+      store: S.store, period: S.period, staff: S.staff, shifts: S.shifts, overrides: S.overrides,
+      prevMonthMin: S.prevMonthMin, settings: S.settings, hopes: S.hopes
+    });
+  }
+  function shiftSig(s) { return s.staffId + '|' + s.date + '|' + s.start + '|' + s.end + '|' + (s.brk ? s.brk.start + '-' + s.brk.len : ''); }
+  function draftDiffersFromFinal() {
+    if (S.info.status !== 'final') return false;
+    var a = periodStoreShifts(S.shifts).map(shiftSig).sort().join(';');
+    var b = periodStoreShifts(S.final).map(shiftSig).sort().join(';');
+    return a !== b;
+  }
+  function canEdit() { return S.view === 'draft' && !S.conflict && !S.loading && !S.loadError; }
+
+  function load() {
+    var seq = ++S.loadSeq;
+    S.loading = true; S.loadError = '';
+    closeEditor(false);
+    renderAll();
+    return S.api.load({ store: S.store, period: S.period }).then(function (res) {
+      if (seq !== S.loadSeq) return;
+      var known = {};
+      (res.staff || []).forEach(function (p) { known[p.id] = true; });
+      var keepInactive = S.allStaff.filter(function (p) { return !known[p.id] && p.active === false; });
+      S.staff = res.staff || [];
+      S.allStaff = S.staff.concat(keepInactive);
+      S.shifts = (res.shifts || []).map(function (s) {
+        return { staffId: s.staffId, date: s.date, start: s.start, end: s.end, brk: s.brk || null, brkManual: !!s.brkManual, note: s.note || '' };
+      });
+      var fin = res.final;
+      if (fin && !Array.isArray(fin)) fin = fin.shifts;
+      S.final = fin || [];
+      S.hopes = res.hopes || [];
+      S.info = res.periodInfo || { rev: 0, status: 'draft', overrides: {}, confirmedAt: '' };
+      S.prevMonthMin = res.prevMonthMin || {};
+      S.settings = A.mergeSettings(R.DEFAULT_SETTINGS, res.settings || {});
+      S.baseRev = S.info.rev || 0;
+      S.overrides = Object.assign({}, S.info.overrides || {});
+      S.dates = R.periodDates(S.period);
+      S.conflict = false; S.dirty = false; S.saveState = '';
+      S.loading = false;
+      // 取り込んだばかりのシフトなど、休憩がまだ入っていない日は休憩を入れて保存する
+      var ids = storeIds(), need = {};
+      S.shifts.forEach(function (s) {
+        if (ids[s.staffId] && S.dates.indexOf(s.date) >= 0 && !s.brk && R.breakFor(s, S.store, S.settings) > 0) need[s.date] = true;
+      });
+      Object.keys(need).forEach(placeDay);
+      reindex(); recheck(); renderAll();
+      if (Object.keys(need).length && canEdit()) scheduleSave();
+    }, function (e) {
+      if (seq !== S.loadSeq) return;
+      S.loading = false;
+      S.loadError = e.code === 'auth' ? '鍵が正しくありません。届いたリンクをもう一度開いてください。' : (e.message || '読み込めませんでした。');
+      renderAll();
+    });
+  }
+
+  /* ================= 5 画面の描画 ================= */
+  function renderAll() {
+    renderTop(); renderBanner(); renderGrid(); renderPanel();
+    if (S.ed) positionEditor();
+  }
+
+  function renderTop() {
+    Array.prototype.forEach.call($('storeSeg').children, function (b) { b.classList.toggle('on', b.dataset.store === S.store); });
+    Array.prototype.forEach.call($('viewSeg').children, function (b) { b.classList.toggle('on', b.dataset.view === S.view); });
+    $('periodLabel').textContent = periodLabel(S.period);
+    var ready = !S.loading && !S.loadError && S.settings;
+    var btn = $('btnConfirm');
+    var n = S.check.blockingCount;
+    var equalFinal = S.info.status === 'final' && !draftDiffersFromFinal();
+    if (equalFinal && n === 0) { btn.textContent = '確定済み'; btn.disabled = true; }
+    else if (n > 0) { btn.textContent = '確定する（あと' + n + '件）'; btn.disabled = true; }
+    else { btn.textContent = '確定する'; btn.disabled = !ready || S.conflict; }
+    if (!ready) btn.disabled = true;
+    $('btnHope').disabled = !ready || S.view !== 'draft' || S.conflict;
+    $('btnStaff').disabled = !ready;
+    $('btnCopy').disabled = !ready;
+    var chip = $('confirmedChip');
+    if (S.info.status === 'final' && S.info.confirmedAt) { chip.textContent = '確定済み ' + fmtJst(S.info.confirmedAt); chip.hidden = false; }
+    else chip.hidden = true;
+    renderStatus();
+  }
+
+  function renderStatus() {
+    var el = $('saveStatus'), t = '';
+    el.classList.toggle('error', S.saveState === 'error');
+    if (S.saveState === 'pending') t = '保存待ち';
+    else if (S.saveState === 'saving') t = '保存中';
+    else if (S.saveState === 'saved') t = '保存しました';
+    else if (S.saveState === 'error') t = '保存できませんでした（押すともう一度保存します）';
+    el.textContent = t;
+  }
+  function setStatus(s) { S.saveState = s; renderStatus(); }
+
+  function renderBanner() {
+    var b = $('banner'), html = '', cls = 'banner';
+    if (S.conflict) {
+      cls += ' danger';
+      html = '<span>ほかの画面で先に保存されました。読み込み直してください</span><button type="button" data-act="reload">読み込み直す</button>';
+    } else if (S.loadError) {
+      cls += ' danger';
+      html = '<span>' + esc(S.loadError) + '</span><button type="button" data-act="reload">もう一度読み込む</button>';
+    } else if (!S.loading && S.view === 'draft' && draftDiffersFromFinal()) {
+      html = '<span>確定のあとに作成中を直しています。確定し直すまで、確定の内容は前のままです。</span>';
+    }
+    b.className = cls; b.innerHTML = html; b.hidden = !html;
+  }
+
+  function upd(map, key, level) { if (!map[key] || RANK[level] > RANK[map[key]]) map[key] = level; }
+
+  function hopeText(v) {
+    if (v === 'x') return null;
+    if (v && typeof v.start === 'number') return '希望 ' + fmt(v.start) + '-' + fmt(v.end);
+    return '希望 ' + (v && v.note ? v.note : '');
+  }
+
+  function cellHtml(s) {
+    var st = S.settings, ty = R.classify(s, S.store, s.date, st);
+    var lab = ty ? (TYPE_LABEL[ty.key] || ty.label.charAt(0)) : '';
+    var h = '<div class="t">' + fmt(s.start) + '-' + fmt(s.end) + '</div>';
+    var b = s.brk && s.brk.len > 0 ? s.brk : null;
+    if (lab || s.note) h += '<div>' + (lab ? '<span class="ty">' + esc(lab) + '</span>' : '') + (s.note ? '<span class="nt" title="' + esc(s.note) + '">メモ</span>' : '') + '</div>';
+    if (b) h += '<div class="br">休 ' + fmt(b.start) + '〜' + fmt(b.start + b.len) + '</div>';
+    return h;
+  }
+
+  function renderGrid() {
+    var wrap = $('gridWrap');
+    if (S.loading) { wrap.innerHTML = '<div class="grid-note">読み込み中です…</div>'; S.cells = {}; return; }
+    if (S.loadError) { wrap.innerHTML = '<div class="grid-note">読み込めませんでした。</div>'; S.cells = {}; return; }
+    if (S.view === 'final' && !S.final.length) {
+      wrap.innerHTML = '<div class="grid-note">この期間はまだ確定していません。</div>'; S.cells = {}; return;
+    }
+    var sl = wrap.scrollLeft, stp = wrap.scrollTop, hadFocus = wrap.contains(document.activeElement);
+    var st = S.settings, store = S.store, staff = rows(), shifts = shiftsForView(), dates = S.dates;
+    var sIdx = {}, count = {};
+    shifts.forEach(function (s) { sIdx[s.staffId + '|' + s.date] = s; });
+    var ids = storeIds();
+    shifts.forEach(function (s) { if (ids[s.staffId]) count[s.date] = (count[s.date] || 0) + 1; });
+
+    var cellLv = {}, rowLv = {}, coverDays = {};
+    if (S.view === 'draft') {
+      S.check.issues.forEach(function (is) {
+        if (is.level === 'reason' && is.overridden) return;
+        if (is.staffId === 'store') { dates.forEach(function (d) { if (is.dates.indexOf(d) >= 0) coverDays[d] = true; }); return; }
+        if (!is.dates.length) { upd(rowLv, is.staffId, is.level); return; }
+        is.dates.forEach(function (d) { upd(cellLv, is.staffId + '|' + d, is.level); });
+      });
+    }
+
+    var h = '<table class="grid"><thead><tr><th class="c-name">名前</th><th class="c-h1">この<br>半月</th><th class="c-h2">この月</th>';
+    dates.forEach(function (d) {
+      var w = R.dow(d), cls = w === 6 ? 'sat' : (w === 0 ? 'sun' : '');
+      h += '<th class="dayh ' + cls + '" data-date="' + d + '"><div class="dn">' + (+d.slice(8)) + '<span class="dw"> ' + WD[w] + '</span></div>' +
+        '<div class="cnt">' + (count[d] || 0) + '人' + (coverDays[d] ? '<span class="cover-mark" title="人がいない時間があります">空き</span>' : '') + '</div></th>';
+    });
+    h += '</tr></thead><tbody>';
+    staff.forEach(function (p) {
+      var sm = R.summarize(p, shifts, S.period, st);
+      var rl = rowLv[p.id] ? ' ' + LV_CLASS[rowLv[p.id]] : '';
+      var over1 = p.kind !== 'monthly' && !!st.partHalfMin && sm.periodMin > st.partHalfMin;
+      var over2 = p.kind === 'monthly' ? !!(st.monthly && st.monthly.maxMonthMin) && sm.monthMin > st.monthly.maxMonthMin : !!st.partMonthMin && sm.monthMin > st.partMonthMin;
+      h += '<tr data-staff="' + esc(p.id) + '"><td class="c-name' + rl + '" data-staff="' + esc(p.id) + '"><div class="name">' + esc(p.name) +
+        (p.kind === 'monthly' ? '<span class="badge">月給</span>' : '') + '</div>';
+      if (p.kind === 'monthly' && sm.premium && st.monthly) {
+        var overP = sm.premium.premiumYen > st.monthly.fixedPremiumYen;
+        h += '<div class="sumline' + (over2 ? ' over' : '') + '">月 ' + hoursText(sm.monthMin) + '時間／' + (st.monthly.maxMonthMin / 60) + '時間</div>' +
+          '<div class="sumline' + (overP ? ' over' : '') + '">割増 ' + sm.premium.premiumYen.toLocaleString('ja-JP') + '円／' + st.monthly.fixedPremiumYen.toLocaleString('ja-JP') + '円</div>';
+      }
+      h += '</td><td class="c-h1' + rl + '"><span class="hours' + (over1 ? ' over' : '') + '">' + hoursText(sm.periodMin) + '</span></td>' +
+        '<td class="c-h2' + rl + '"><span class="hours' + (over2 ? ' over' : '') + '">' + hoursText(sm.monthMin) + '</span></td>';
+      dates.forEach(function (d) {
+        var key = p.id + '|' + d, s = sIdx[key], we = R.isWeekend(d);
+        var cls = 'cell' + (we ? ' we' : '') + (cellLv[key] ? ' ' + LV_CLASS[cellLv[key]] : '');
+        var inner = '';
+        if (s) inner = cellHtml(s);
+        else if (S.view === 'draft' && S.hopeIdx[key] !== undefined) {
+          var hv = S.hopeIdx[key];
+          if (hv === 'x') { cls += ' nohope'; inner = '×'; }
+          else {
+            cls += ' hope';
+            var tx = hopeText(hv);
+            if (hv && typeof hv.start === 'number') inner = '<div class="t">希望</div><div class="t">' + fmt(hv.start) + '-' + fmt(hv.end) + '</div>';
+            else inner = '<div class="t" title="' + esc(tx) + '">' + esc(tx.length > 9 ? tx.slice(0, 9) + '…' : tx) + '</div>';
+          }
+        }
+        h += '<td class="' + cls + '" tabindex="-1" data-s="' + esc(p.id) + '" data-d="' + d + '">' + inner + '</td>';
+      });
+      h += '</tr>';
+    });
+    h += '</tbody></table>';
+    if (!staff.length) h = '<div class="grid-note">この店のスタッフがいません。「スタッフ」から追加してください。</div>';
+    wrap.innerHTML = h;
+    wrap.scrollLeft = sl; wrap.scrollTop = stp;
+
+    S.cells = {};
+    var first = null;
+    Array.prototype.forEach.call(wrap.querySelectorAll('td.cell'), function (td) {
+      S.cells[td.dataset.s + '|' + td.dataset.d] = td; if (!first) first = td;
+    });
+    var selTd = S.sel ? S.cells[S.sel.staffId + '|' + S.sel.date] : null;
+    var tabTd = selTd || first;
+    if (tabTd) tabTd.tabIndex = 0;
+    if (selTd) selTd.classList.add('sel');
+    if (hadFocus && selTd) selTd.focus({ preventScroll: true });
+    applyHighlight(false);
+  }
+
+  /* ---- チェック欄 ---- */
+  var GROUPS = [
+    { level: 'block', title: '直すまで確定できないこと' },
+    { level: 'reason', title: '理由を書けば確定できること' },
+    { level: 'warn', title: '確認だけ' }
+  ];
+  function renderPanel() {
+    var body = $('panelBody'), panel = $('panel');
+    panel.classList.toggle('closed', !S.panelOpen);
+    $('panelToggle').textContent = S.panelOpen ? 'チェック結果を閉じる' : 'チェック結果を開く（あと' + S.check.blockingCount + '件）';
+    $('panelToggle').setAttribute('aria-expanded', S.panelOpen ? 'true' : 'false');
+    if (S.loading || S.loadError || !S.settings) { body.innerHTML = ''; return; }
+    var by = { block: [], reason: [], warn: [] };
+    S.check.issues.forEach(function (is) { by[is.level].push(is); });
+    var h = '';
+    h += '<div class="ok-msg" id="okMsg"' + (S.check.canConfirm ? '' : ' hidden') + '>確定できます</div>';
+    GROUPS.forEach(function (g) {
+      var list = by[g.level];
+      if (!list.length) return;
+      h += '<div class="group-' + g.level + '"><h3><span>' + g.title + '</span><span class="count" data-count="' + g.level + '">' + groupCountText(g.level) + '</span></h3>';
+      list.forEach(function (is) {
+        var res = g.level === 'reason' && is.overridden;
+        h += '<div class="issue ' + g.level + (res ? ' resolved' : '') + (S.hl === is.key ? ' active' : '') + '" data-key="' + esc(is.key) + '">' + esc(is.message);
+        if (g.level === 'reason') {
+          h += '<input type="text" class="reason-in" data-key="' + esc(is.key) + '" placeholder="理由を書いてください" value="' + esc(S.overrides[is.key] || '') + '">';
+        }
+        h += '</div>';
+      });
+      h += '</div>';
+    });
+    body.innerHTML = h;
+  }
+  function groupCountText(level) {
+    var list = S.check.issues.filter(function (i) { return i.level === level; });
+    if (level === 'reason') return '残り ' + list.filter(function (i) { return !i.overridden; }).length + ' 件／' + list.length + ' 件';
+    return list.length + ' 件';
+  }
+  // 理由を入力している間は、入力欄を作り直さずに数や色だけ更新する
+  function updatePanelLight() {
+    ['block', 'reason', 'warn'].forEach(function (lv) {
+      var c = document.querySelector('[data-count="' + lv + '"]'); if (c) c.textContent = groupCountText(lv);
+    });
+    S.check.issues.forEach(function (is) {
+      if (is.level !== 'reason') return;
+      Array.prototype.forEach.call(document.querySelectorAll('.issue.reason'), function (el) {
+        if (el.getAttribute('data-key') === is.key) el.classList.toggle('resolved', is.overridden);
+      });
+    });
+    $('panelToggle').textContent = S.panelOpen ? 'チェック結果を閉じる' : 'チェック結果を開く（あと' + S.check.blockingCount + '件）';
+    var ok = $('okMsg'); if (ok) ok.hidden = !S.check.canConfirm;
+  }
+
+  /* ---- 指摘の強調 ---- */
+  function applyHighlight(scroll) {
+    Array.prototype.forEach.call(document.querySelectorAll('.hl'), function (el) { el.classList.remove('hl'); });
+    Array.prototype.forEach.call(document.querySelectorAll('.issue.active'), function (el) { el.classList.remove('active'); });
+    if (!S.hl) return;
+    var is = null;
+    S.check.issues.forEach(function (i) { if (i.key === S.hl) is = i; });
+    if (!is) { S.hl = ''; return; }
+    Array.prototype.forEach.call(document.querySelectorAll('.issue'), function (el) { if (el.getAttribute('data-key') === S.hl) el.classList.add('active'); });
+    var targets = [];
+    if (is.staffId === 'store') {
+      Array.prototype.forEach.call(document.querySelectorAll('th.dayh'), function (th) { if (is.dates.indexOf(th.dataset.date) >= 0) targets.push(th); });
+    } else if (!is.dates.length) {
+      Array.prototype.forEach.call(document.querySelectorAll('td.c-name'), function (td) { if (td.dataset.staff === is.staffId) targets.push(td); });
+    } else {
+      is.dates.forEach(function (d) { var td = S.cells[is.staffId + '|' + d]; if (td) targets.push(td); });
+    }
+    targets.forEach(function (t) { t.classList.add('hl'); });
+    if (scroll && targets[0]) targets[0].scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+  }
+
+  /* ================= 6 入力ポップアップ ================= */
+  function openEditor(staffId, date) {
+    if (!canEdit()) return;
+    S.ed = { staffId: staffId, date: date };
+    renderEditor();
+    var ed = $('editor'); ed.hidden = false;
+    positionEditor();
+    var b = ed.querySelector('.types button'); if (b) b.focus();
+  }
+  // メモは入力欄を離れる前に必ず取り込む（外をクリック・Escape で閉じても消えないように）
+  function commitNote() {
+    var ed = S.ed, inp = $('edNote');
+    if (!ed || !inp || $('editor').hidden) return;
+    var s = getShift(ed.staffId, ed.date);
+    if (s && (s.note || '') !== inp.value) { s.note = inp.value; reindex(); renderGrid(); scheduleSave(); }
+  }
+  function closeEditor(refocus) {
+    if (!S.ed) { $('editor').hidden = true; return; }
+    commitNote();
+    var ed = S.ed; S.ed = null;
+    $('editor').hidden = true;
+    if (refocus) focusCell(ed.staffId, ed.date);
+  }
+  function breakOptions(s) {
+    var len = R.breakFor(s, S.store, S.settings), step = S.settings.breakStepMin || 15, edge = S.settings.breakEdgeMin;
+    var out = [];
+    if (!len) return { len: 0, options: out };
+    for (var t = Math.ceil((s.start + edge) / step) * step; t <= s.end - edge - len; t += step) out.push(t);
+    if (s.brk && s.brk.len > 0 && out.indexOf(s.brk.start) < 0) { out.push(s.brk.start); out.sort(function (a, b) { return a - b; }); }
+    return { len: len, options: out };
+  }
+  function renderEditor() {
+    var ed = S.ed, ep = $('editor'); if (!ed) return;
+    var p = staffById(ed.staffId), s = getShift(ed.staffId, ed.date), st = S.settings;
+    var curTy = s ? R.classify(s, S.store, ed.date, st) : null;
+    var h = '<h4>' + esc(p ? p.name : '') + '　' + dayLabel(ed.date) + '</h4>';
+    var hv = S.hopeIdx[ed.staffId + '|' + ed.date];
+    if (hv !== undefined) {
+      if (hv === 'x') h += '<div class="hint">希望：出られません</div>';
+      else if (hv && typeof hv.start === 'number') h += '<div class="hint">希望：' + fmt(hv.start) + '-' + fmt(hv.end) + ' <button type="button" data-act="hope">希望どおりに入れる</button></div>';
+      else h += '<div class="hint">希望：' + esc(hv && hv.note ? hv.note : '') + '</div>';
+    }
+    h += '<div class="row types">';
+    st.types.forEach(function (ty) {
+      var tt = R.typeTimes(ty, S.store, ed.date);
+      h += '<button type="button" data-act="type" data-key="' + esc(ty.key) + '"' + (curTy && curTy.key === ty.key ? ' class="cur"' : '') + '>' +
+        esc(ty.label) + '<br><small>' + fmt(tt.start) + '-' + fmt(tt.end) + '</small></button>';
+    });
+    h += '</div>';
+    h += '<div class="row"><label for="edRange">時間を自分で入れる（例　14:30-23:00　14.5-23　23:30-5:00）</label>' +
+      '<input type="text" id="edRange" value="' + (s ? fmt(s.start) + '-' + fmt(s.end) : '') + '" autocomplete="off">' +
+      '<button type="button" data-act="range">入れる</button><div class="err" id="edErr"></div></div>';
+    if (s) {
+      var bo = breakOptions(s);
+      h += '<div class="row"><label for="edBrk">休憩の始まり</label><select id="edBrk"' + (bo.len ? '' : ' disabled') + '>';
+      if (!bo.len) h += '<option>休憩はありません</option>';
+      bo.options.forEach(function (t) {
+        h += '<option value="' + t + '"' + (s.brk && s.brk.start === t ? ' selected' : '') + '>' + fmt(t) + '〜' + fmt(t + bo.len) + '</option>';
+      });
+      h += '</select><button type="button" data-act="brkauto"' + (bo.len && s.brkManual ? '' : ' disabled') + '>自動に戻す</button></div>';
+      h += '<div class="row"><label for="edNote">メモ</label><input type="text" id="edNote" value="' + esc(s.note || '') + '" autocomplete="off"></div>';
+    }
+    h += '<div class="row">' + (s ? '<button type="button" class="danger" data-act="off">休み（消す）</button>' : '') +
+      '<button type="button" class="close" data-act="close">閉じる</button></div>';
+    ep.innerHTML = h;
+  }
+  function positionEditor() {
+    var ep = $('editor'), ed = S.ed;
+    if (!ed || ep.hidden) return;
+    if (window.innerWidth <= 700) { ep.style.left = ep.style.top = ''; return; }
+    var td = S.cells[ed.staffId + '|' + ed.date]; if (!td) return;
+    var r = td.getBoundingClientRect(), w = ep.offsetWidth || 300, hgt = ep.offsetHeight || 300;
+    var left = Math.min(Math.max(8, r.left), window.innerWidth - w - 8);
+    var top = r.bottom + 4;
+    if (top + hgt > window.innerHeight - 8) top = Math.max(8, r.top - hgt - 4);
+    ep.style.left = left + 'px'; ep.style.top = top + 'px';
+  }
+
+  function placeDay(date) {
+    var ids = storeIds();
+    var day = S.shifts.filter(function (s) { return s.date === date && ids[s.staffId]; });
+    R.placeBreaks(day, S.settings, S.store);
+  }
+  function afterChange(date) {
+    placeDay(date); reindex(); recheck(); renderAll(); scheduleSave();
+  }
+  function setTimes(staffId, date, start, end) {
+    var s = getShift(staffId, date);
+    if (!s) { S.shifts.push({ staffId: staffId, date: date, start: start, end: end, brk: null, brkManual: false, note: '' }); }
+    else {
+      if (s.start !== start || s.end !== end) { s.brk = null; s.brkManual = false; }
+      s.start = start; s.end = end;
+    }
+    afterChange(date);
+  }
+  function clearShift(staffId, date) {
+    var s = getShift(staffId, date); if (!s) return;
+    S.shifts.splice(S.shifts.indexOf(s), 1);
+    afterChange(date);
+  }
+  function setBreak(staffId, date, startMin) {
+    var s = getShift(staffId, date); if (!s) return;
+    var len = R.breakFor(s, S.store, S.settings);
+    if (!len) return;
+    s.brk = { start: startMin, len: len }; s.brkManual = true;
+    afterChange(date);
+  }
+  function resetBreak(staffId, date) {
+    var s = getShift(staffId, date); if (!s) return;
+    s.brk = null; s.brkManual = false;
+    afterChange(date);
+  }
+
+  function editorClick(e) {
+    var b = e.target.closest ? e.target.closest('button[data-act]') : null; if (!b || !S.ed) return;
+    var ed = S.ed, act = b.dataset.act;
+    if (act === 'close') { closeEditor(true); return; }
+    if (act === 'type') {
+      var ty = S.settings.types.filter(function (t) { return t.key === b.dataset.key; })[0]; if (!ty) return;
+      var tt = R.typeTimes(ty, S.store, ed.date);
+      closeEditor(true); setTimes(ed.staffId, ed.date, tt.start, tt.end); return;
+    }
+    if (act === 'hope') {
+      var hv = S.hopeIdx[ed.staffId + '|' + ed.date];
+      if (hv && typeof hv.start === 'number') { closeEditor(true); setTimes(ed.staffId, ed.date, hv.start, hv.end); }
+      return;
+    }
+    if (act === 'range') { applyRange(); return; }
+    if (act === 'off') { closeEditor(true); clearShift(ed.staffId, ed.date); return; }
+    if (act === 'brkauto') { resetBreak(ed.staffId, ed.date); renderEditor(); positionEditor(); return; }
+  }
+  function applyRange() {
+    var ed = S.ed; if (!ed) return;
+    var v = $('edRange').value, r = R.parseRange(v);
+    if (!r) { $('edErr').textContent = '読み取れませんでした。「14:30-23:00」のように入れてください。'; return; }
+    closeEditor(true); setTimes(ed.staffId, ed.date, r.start, r.end);
+  }
+  function editorChange(e) {
+    var ed = S.ed; if (!ed) return;
+    if (e.target.id === 'edBrk') { setBreak(ed.staffId, ed.date, +e.target.value); renderEditor(); positionEditor(); }
+    else if (e.target.id === 'edNote') {
+      var s = getShift(ed.staffId, ed.date); if (!s) return;
+      s.note = e.target.value; reindex(); renderGrid(); scheduleSave();
+    }
+  }
+  function editorKey(e) {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeEditor(true); }
+    else if (e.key === 'Enter' && e.target.id === 'edRange') { e.preventDefault(); applyRange(); }
+    else if (e.key === 'Enter' && e.target.id === 'edNote') { e.preventDefault(); editorChange(e); closeEditor(true); }
+  }
+
+  /* ---- 表の中の移動 ---- */
+  function focusCell(staffId, date) {
+    var td = S.cells[staffId + '|' + date]; if (!td) return;
+    S.sel = { staffId: staffId, date: date };
+    td.focus();
+  }
+  function selectCell(td) {
+    var prev = S.sel ? S.cells[S.sel.staffId + '|' + S.sel.date] : null;
+    if (prev) { prev.classList.remove('sel'); prev.tabIndex = -1; }
+    S.sel = { staffId: td.dataset.s, date: td.dataset.d };
+    td.classList.add('sel'); td.tabIndex = 0;
+  }
+  function gridKey(e) {
+    var td = e.target.closest ? e.target.closest('td.cell') : null; if (!td) return;
+    var staff = rows(), si = -1, di = S.dates.indexOf(td.dataset.d);
+    staff.forEach(function (p, i) { if (p.id === td.dataset.s) si = i; });
+    var k = e.key, ns = si, nd = di;
+    if (k === 'ArrowLeft') nd--; else if (k === 'ArrowRight') nd++; else if (k === 'ArrowUp') ns--; else if (k === 'ArrowDown') ns++;
+    else if (k === 'Enter') { e.preventDefault(); openEditor(td.dataset.s, td.dataset.d); return; }
+    else if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); if (canEdit()) clearShift(td.dataset.s, td.dataset.d); return; }
+    else if (k === 'Escape') { closeEditor(false); return; }
+    else return;
+    e.preventDefault();
+    if (ns < 0 || ns >= staff.length || nd < 0 || nd >= S.dates.length) return;
+    var nt = S.cells[staff[ns].id + '|' + S.dates[nd]];
+    if (nt) { nt.focus(); nt.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+  }
+
+  /* ================= 7 保存・確定・コピー ================= */
+  function scheduleSave() {
+    if (S.conflict) return;
+    S.dirty = true; setStatus('pending');
+    clearTimeout(S.saveTimer);
+    S.saveTimer = setTimeout(function () { flushSave(); }, 1500);
+  }
+  // 保存が終わったら true（保存するものが無いときも true）
+  function flushSave() {
+    clearTimeout(S.saveTimer);
+    if (S.conflict) return Promise.resolve(false);
+    if (S.saveChain) return S.saveChain.then(function () { return S.dirty ? flushSave() : !S.conflict && S.saveState !== 'error'; });
+    if (!S.dirty) return Promise.resolve(true);
+    S.dirty = false; setStatus('saving');
+    var payload = {
+      store: S.store, period: S.period, baseRev: S.baseRev,
+      shifts: periodStoreShifts(S.shifts).map(function (s) {
+        return { staffId: s.staffId, date: s.date, start: s.start, end: s.end, brk: s.brk, brkManual: !!s.brkManual, note: s.note || '' };
+      }),
+      overrides: Object.assign({}, S.overrides)
+    };
+    var p = S.api.save(payload).then(function (res) {
+      S.baseRev = res.rev; S.info.rev = res.rev;
+      setStatus(S.dirty ? 'pending' : 'saved');
+      return true;
+    }, function (e) {
+      if (e.code === 'conflict') { S.conflict = true; S.dirty = false; setStatus(''); renderBanner(); renderTop(); }
+      else { S.dirty = true; setStatus('error'); }
+      return false;
+    }).then(function (ok) { S.saveChain = null; return ok; });
+    S.saveChain = p;
+    return p;
+  }
+
+  function doConfirm() {
+    if (!S.check.canConfirm || S.conflict) return;
+    $('btnConfirm').disabled = true;
+    flushSave().then(function (ok) {
+      if (!ok) { toast(S.conflict ? '先に読み込み直してください。' : '保存できなかったため、確定できませんでした。', 'err'); renderTop(); return; }
+      return S.api.confirm({ store: S.store, period: S.period, baseRev: S.baseRev }).then(function (res) {
+        var t = res.confirmedAt ? fmtJstTime(res.confirmedAt) : '';
+        toast('確定しました' + (t ? '（' + t + '）' : ''), 'ok', 5000);
+        return load();
+      }, function (e) {
+        if (e.code === 'conflict') { S.conflict = true; renderBanner(); renderTop(); }
+        else toast(e.code === 'blocked' ? '確定できませんでした。' + (e.message || '') : (e.message || '確定できませんでした。'), 'err', 6000);
+        renderTop();
+      });
+    });
+  }
+
+  function lineText() {
+    var useFinal = S.view === 'final' || S.final.length > 0;
+    var list = useFinal ? S.final : periodStoreShifts(S.shifts);
+    var byDate = {};
+    list.forEach(function (s) { (byDate[s.date] = byDate[s.date] || []).push(s); });
+    var order = {}; S.staff.forEach(function (p) { order[p.id] = p.order; });
+    var lines = [STORE_NAME[S.store] + ' ' + periodLabel(S.period) + (useFinal ? '' : '（作成中）'), ''];
+    S.dates.forEach(function (d) {
+      var day = byDate[d]; if (!day || !day.length) return;
+      day.sort(function (a, b) { return a.start - b.start || (order[a.staffId] - order[b.staffId]); });
+      lines.push(dayLabel(d));
+      day.forEach(function (s) {
+        var p = staffById(s.staffId), b = s.brk && s.brk.len > 0 ? s.brk : null;
+        lines.push((p ? p.name : '') + ' ' + fmt(s.start) + '-' + fmt(s.end) + (b ? '（休 ' + fmt(b.start) + '-' + fmt(b.start + b.len) + '）' : ''));
+      });
+      lines.push('');
+    });
+    return lines.join('\n').replace(/\n+$/, '\n');
+  }
+  function copyFallback(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    if (!ok) throw new Error('copy');
+  }
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).catch(function () { copyFallback(text); });
+    }
+    try { copyFallback(text); return Promise.resolve(); } catch (e) { return Promise.reject(e); }
+  }
+  function doCopy() {
+    var text = lineText();
+    copyText(text).then(function () {
+      var warn = S.view === 'draft' && S.final.length && draftDiffersFromFinal();
+      toast(warn ? 'コピーしました（確定のあとに直した分は入っていません）' : 'コピーしました', warn ? '' : 'ok', 4500);
+    }, function () { toast('コピーできませんでした。', 'err'); });
+  }
+
+  /* ================= 8 ダイアログ ================= */
+  function openModal(html) {
+    var m = $('modal'); m.innerHTML = html; m.hidden = false;
+  }
+  function closeModal() { var m = $('modal'); m.hidden = true; m.innerHTML = ''; }
+
+  function openHopeDialog() {
+    if (!canEdit()) return;
+    closeEditor(false);
+    openModal('<div class="modal-box"><h2>希望を読み込む</h2><p class="note" id="hpMsg">今のシフト表のタブを調べています…</p>' +
+      '<div class="tab-list" id="hpList"></div><div id="hpRes"></div>' +
+      '<div class="modal-actions"><button type="button" data-act="hpHope" disabled>希望として読み込む</button>' +
+      '<button type="button" data-act="hpDraft" disabled>作成中に入れる</button>' +
+      '<button type="button" data-act="mclose">閉じる</button></div></div>');
+    flushSave().then(function () { return S.api.hopeTabs({ store: S.store }); }).then(function (res) {
+      var tabs = res.tabs || [];
+      if (!tabs.length) { $('hpMsg').textContent = '読み込めるタブが見つかりませんでした。'; return; }
+      $('hpMsg').textContent = STORE_NAME[S.store] + '（' + periodLabel(S.period) + '）に読み込むタブを選んでください。';
+      $('hpList').innerHTML = tabs.map(function (t, i) {
+        return '<label><input type="radio" name="hpTab" value="' + esc(t) + '"' + (i === 0 ? ' checked' : '') + '> ' + esc(t) + '</label>';
+      }).join('');
+      Array.prototype.forEach.call(document.querySelectorAll('#modal button[data-act^="hp"]'), function (b) { b.disabled = false; });
+    }, function (e) { $('hpMsg').textContent = e.message || 'タブの一覧を読み込めませんでした。'; });
+  }
+  function runImport(as) {
+    var r = document.querySelector('#modal input[name="hpTab"]:checked'); if (!r) return;
+    if (as === 'draft' && !window.confirm('作成中に入れます。すでにシフトが入っている日は上書きしません。よろしいですか？')) return;
+    var res = $('hpRes'); res.className = 'result'; res.textContent = '読み込み中です…';
+    Array.prototype.forEach.call(document.querySelectorAll('#modal button[data-act^="hp"]'), function (b) { b.disabled = true; });
+    flushSave().then(function (ok) {
+      if (!ok) throw new Error('先に保存できていないため、読み込めませんでした。');
+      return S.api.importTab({ store: S.store, period: S.period, tab: r.value, as: as });
+    }).then(function (out) {
+      var msg = as === 'hope' ? '希望として読み込みました（' + (out.hopes ? out.hopes.length : 0) + '件）。' : '作成中に入れました' + (out.added !== undefined ? '（' + out.added + '件）' : '') + '。';
+      if (out.unknownNames && out.unknownNames.length) msg += ' スタッフに無い名前があります：' + out.unknownNames.join('、');
+      res.className = 'result'; res.textContent = msg;
+      Array.prototype.forEach.call(document.querySelectorAll('#modal button[data-act^="hp"]'), function (b) { b.disabled = false; });
+      return load();
+    }).catch(function (e) {
+      res.className = 'result err'; res.textContent = e.message || '読み込めませんでした。';
+      Array.prototype.forEach.call(document.querySelectorAll('#modal button[data-act^="hp"]'), function (b) { b.disabled = false; });
+    });
+  }
+
+  var staffDraft = [];
+  function staffRowHtml(p, i) {
+    return '<tr data-i="' + i + '" data-id="' + esc(p.id || '') + '">' +
+      '<td><input type="text" data-f="name" value="' + esc(p.name) + '" aria-label="名前"></td>' +
+      '<td><input type="text" data-f="sheetName" value="' + esc(p.sheetName) + '" aria-label="シフト表での名前"></td>' +
+      '<td><select data-f="store" aria-label="店"><option value="ikebukuro"' + (p.store === 'ikebukuro' ? ' selected' : '') + '>池袋</option><option value="sannomiya"' + (p.store === 'sannomiya' ? ' selected' : '') + '>三宮</option></select></td>' +
+      '<td><select data-f="kind" aria-label="区分"><option value="part"' + (p.kind !== 'monthly' ? ' selected' : '') + '>アルバイト</option><option value="monthly"' + (p.kind === 'monthly' ? ' selected' : '') + '>月給</option></select></td>' +
+      '<td><label class="ot"><input type="checkbox" data-f="allowOvertime"' + (p.allowOvertime ? ' checked' : '') + '>1日8時間・週40時間を超えてもよい</label></td>' +
+      '<td><input type="number" data-f="order" value="' + esc(p.order) + '" aria-label="並び順"></td>' +
+      '<td><label><input type="checkbox" data-f="active"' + (p.active !== false ? ' checked' : '') + '> 在籍</label></td></tr>';
+  }
+  function openStaffDialog() {
+    closeEditor(false);
+    staffDraft = S.allStaff.slice().sort(function (a, b) {
+      return (a.store === b.store ? 0 : (a.store === 'ikebukuro' ? -1 : 1)) || (a.order - b.order);
+    }).map(function (p) { return Object.assign({}, p); });
+    openModal('<div class="modal-box wide"><h2>スタッフ</h2>' +
+      '<p class="note">「シフト表での名前」は、今のシフト表に書いてある名前です。希望や確定の読み込みで使います。</p>' +
+      '<div class="staff-wrap"><table class="staff"><thead><tr><th>名前</th><th>シフト表での名前</th><th>店</th><th>区分</th><th>超過</th><th>並び順</th><th>在籍</th></tr></thead>' +
+      '<tbody id="staffBody">' + staffDraft.map(staffRowHtml).join('') + '</tbody></table></div>' +
+      '<div id="stRes"></div>' +
+      '<div class="modal-actions"><button type="button" data-act="stAdd" style="margin-right:auto">スタッフを追加</button>' +
+      '<button type="button" data-act="stSave" class="primary">保存する</button><button type="button" data-act="mclose">閉じる</button></div></div>');
+  }
+  function readStaffRows() {
+    var out = [];
+    Array.prototype.forEach.call(document.querySelectorAll('#staffBody tr'), function (tr) {
+      var o = { id: tr.dataset.id || '' };
+      Array.prototype.forEach.call(tr.querySelectorAll('[data-f]'), function (el) {
+        var f = el.dataset.f;
+        o[f] = el.type === 'checkbox' ? el.checked : (f === 'order' ? Number(el.value) || 0 : el.value);
+      });
+      out.push(o);
+    });
+    return out;
+  }
+  function saveStaff() {
+    var list = readStaffRows(), res = $('stRes');
+    for (var i = 0; i < list.length; i++) {
+      list[i].name = String(list[i].name).trim(); list[i].sheetName = String(list[i].sheetName).trim() || list[i].name;
+      if (!list[i].name) { res.className = 'result err'; res.textContent = '名前が空のところがあります。'; return; }
+    }
+    res.className = 'result'; res.textContent = '保存中です…';
+    flushSave().then(function () { return S.api.staffSave({ staff: list }); }).then(function (out) {
+      S.allStaff = out.staff || list;
+      res.className = 'result'; res.textContent = '保存しました。';
+      return load();
+    }).then(function () { closeModal(); toast('スタッフを保存しました', 'ok'); },
+      function (e) { res.className = 'result err'; res.textContent = e.message || '保存できませんでした。'; });
+  }
+
+  /* ================= 9 イベント ================= */
+  function navigate(fn) {
+    closeEditor(false);
+    flushSave().then(function (ok) {
+      if (!ok && !S.conflict && !window.confirm('直した内容がまだ保存できていません。このまま移ると、その内容は消えます。移りますか？')) return;
+      fn(); S.sel = null; S.hl = ''; load();
+    });
+  }
+
+  function bindEvents() {
+    $('storeSeg').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-store]'); if (!b || b.dataset.store === S.store) return;
+      navigate(function () { S.store = b.dataset.store; });
+    });
+    $('viewSeg').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-view]'); if (!b || b.dataset.view === S.view) return;
+      closeEditor(false); S.view = b.dataset.view; S.hl = ''; renderAll();
+    });
+    $('prevPeriod').addEventListener('click', function () { navigate(function () { S.period = shiftPeriod(S.period, -1); }); });
+    $('nextPeriod').addEventListener('click', function () { navigate(function () { S.period = shiftPeriod(S.period, 1); }); });
+    $('btnConfirm').addEventListener('click', doConfirm);
+    $('btnCopy').addEventListener('click', doCopy);
+    $('btnHope').addEventListener('click', openHopeDialog);
+    $('btnStaff').addEventListener('click', openStaffDialog);
+    $('saveStatus').addEventListener('click', function () { if (S.saveState === 'error') flushSave(); });
+    $('banner').addEventListener('click', function (e) { if (e.target.closest('button[data-act="reload"]')) load(); });
+    $('panelToggle').addEventListener('click', function () { S.panelOpen = !S.panelOpen; renderPanel(); });
+
+    var wrap = $('gridWrap');
+    wrap.addEventListener('click', function (e) {
+      var td = e.target.closest('td.cell'); if (!td) return;
+      selectCell(td);
+      if (S.view === 'draft') openEditor(td.dataset.s, td.dataset.d);
+    });
+    wrap.addEventListener('focusin', function (e) {
+      var td = e.target.closest && e.target.closest('td.cell');
+      if (td && !(S.sel && S.sel.staffId === td.dataset.s && S.sel.date === td.dataset.d && td.classList.contains('sel'))) selectCell(td);
+    });
+    wrap.addEventListener('keydown', gridKey);
+
+    var ep = $('editor');
+    ep.addEventListener('click', editorClick);
+    ep.addEventListener('change', editorChange);
+    ep.addEventListener('keydown', editorKey);
+    document.addEventListener('mousedown', function (e) {
+      if (!S.ed) return;
+      if (ep.contains(e.target) || (e.target.closest && e.target.closest('td.cell'))) return;
+      closeEditor(false);
+    });
+    window.addEventListener('resize', positionEditor);
+    wrap.addEventListener('scroll', function () { if (S.ed) positionEditor(); });
+
+    var pb = $('panelBody');
+    pb.addEventListener('click', function (e) {
+      if (e.target.closest('input')) return;
+      var it = e.target.closest('.issue'); if (!it) return;
+      var key = it.getAttribute('data-key');
+      S.hl = S.hl === key ? '' : key;
+      applyHighlight(true);
+    });
+    pb.addEventListener('input', function (e) {
+      var el = e.target; if (!el.classList.contains('reason-in')) return;
+      var key = el.getAttribute('data-key');
+      if (el.value.trim()) S.overrides[key] = el.value; else delete S.overrides[key];
+      recheck(); renderTop(); renderGrid(); updatePanelLight(); scheduleSave();
+    });
+    pb.addEventListener('focusin', function (e) {
+      if (e.target.classList.contains('reason-in')) {
+        S.hl = e.target.getAttribute('data-key'); applyHighlight(true);
+      }
+    });
+
+    var md = $('modal');
+    md.addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-act]'); if (!b) return;
+      var a = b.dataset.act;
+      if (a === 'mclose') closeModal();
+      else if (a === 'hpHope') runImport('hope');
+      else if (a === 'hpDraft') runImport('draft');
+      else if (a === 'stAdd') {
+        var p = { id: '', name: '', sheetName: '', store: S.store, kind: 'part', allowOvertime: false, order: 99, active: true };
+        var tb = $('staffBody'); tb.insertAdjacentHTML('beforeend', staffRowHtml(p, tb.children.length));
+        var last = tb.lastElementChild.querySelector('input'); if (last) last.focus();
+      } else if (a === 'stSave') saveStaff();
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (!$('modal').hidden) closeModal(); else if (S.ed) closeEditor(true);
+    });
+    window.addEventListener('beforeunload', function (e) {
+      if (S.dirty || S.saveChain) { e.preventDefault(); e.returnValue = ''; }
+    });
+  }
+
+  boot();
+})();

@@ -1,0 +1,172 @@
+// node test/rules.test.js
+'use strict';
+var assert = require('assert');
+var R = require('../web/rules.js');
+var H = R.hoursToMin;
+var passed = 0;
+// 見本の上限と契約（本物の値はスプレッドシートの設定タブにあり、ここには書かない）
+var ST = Object.assign({}, R.DEFAULT_SETTINGS, { partWeekMin: 25 * 60, partHalfMin: 55 * 60, partMonthMin: 110 * 60,
+  monthly: { baseYen: 160000, baseHours: 160, fixedPremiumYen: 30000, maxMonthMin: 170 * 60 } });
+function t(name, fn) { try { fn(); passed++; console.log('ok   ' + name); } catch (e) { console.log('FAIL ' + name + '\n     ' + e.message); process.exitCode = 1; } }
+function sh(staffId, date, a, b, brkStartH) {
+  var s = { staffId: staffId, date: date, start: H(a), end: H(b), brk: null, brkManual: false };
+  var req = R.requiredBreakMin(s.end - s.start);
+  if (brkStartH !== undefined && req) { s.brk = { start: H(brkStartH), len: req }; s.brkManual = true; }
+  return s;
+}
+
+t('時刻の読み取り', function () {
+  assert.strictEqual(R.parseTime('14:30'), 870);
+  assert.strictEqual(R.parseTime('14.5'), 870);
+  assert.strictEqual(R.parseTime('１４：３０'), 870);
+  assert.strictEqual(R.parseTime('2930'), 1770);
+  assert.deepStrictEqual(R.parseRange('14:30-23:00'), { start: 870, end: 1380 });
+  assert.deepStrictEqual(R.parseRange('23:30〜5:00'), { start: 1410, end: 1740 });
+  assert.deepStrictEqual(R.parseRange('20-29'), { start: 1200, end: 1740 });
+  assert.strictEqual(R.parseRange('abc'), null);
+});
+
+t('必要な休憩', function () {
+  assert.strictEqual(R.requiredBreakMin(360), 0);      // 6時間ちょうどは不要
+  assert.strictEqual(R.requiredBreakMin(361), 45);
+  assert.strictEqual(R.requiredBreakMin(510), 45);     // 8時間30分 → 45分で実働7時間45分
+  assert.strictEqual(R.requiredBreakMin(525), 45);     // 8時間45分 → 実働8時間ちょうど
+  assert.strictEqual(R.requiredBreakMin(526), 60);
+  assert.strictEqual(R.requiredBreakMin(600), 60);
+});
+
+t('休憩は19〜23時の、ほかの人がいる時間に自動で入る', function () {
+  var a = sh('a', '2027-01-05', 14.5, 23);   // 早番 8.5h → 60分
+  var b = sh('b', '2027-01-05', 19, 23.5);   // 中番 4.5h → なし
+  var c = sh('c', '2027-01-05', 20, 29);     // 通し 9h → 60分
+  R.placeBreaks([a, b, c], null, 'ikebukuro');
+  assert.strictEqual(a.brk.len, 60);
+  assert.ok(a.brk.start >= H(19) && a.brk.start + 60 <= H(23), '早番の休憩が19〜23時: ' + R.fmtTime(a.brk.start));
+  assert.strictEqual(b.brk, null);
+  assert.ok(c.brk.start >= H(20.5) && c.brk.start + 60 <= H(23), '通しの休憩が19〜23時: ' + R.fmtTime(c.brk.start));
+  assert.ok(a.brk.start + 60 <= c.brk.start || c.brk.start + 60 <= a.brk.start, '2人の休憩が重ならない');
+  assert.strictEqual(R.netMin(a), 450);
+  assert.strictEqual(R.netMin(c), 480);
+});
+
+t('手で動かした休憩はそのまま、足りなければ置き直す', function () {
+  var a = sh('a', '2027-01-05', 14.5, 23, 17);
+  R.placeBreaks([a], null, 'ikebukuro');
+  assert.strictEqual(a.brk.start, H(17));
+  var b = sh('b', '2027-01-05', 14.5, 23); b.brk = { start: H(17), len: 30 }; b.brkManual = true;
+  R.placeBreaks([b], null, 'ikebukuro');
+  assert.strictEqual(b.brk.len, 60);
+});
+
+t('深夜の時間から休憩を引く', function () {
+  var a = sh('a', '2027-01-05', 20, 29, 22);
+  assert.strictEqual(R.nightMin(a), 6 * 60);
+  var b = sh('b', '2027-01-05', 20, 29, 20.5);
+  assert.strictEqual(R.nightMin(b), 7 * 60);
+});
+
+t('型の見分け（池袋の土日の早番）', function () {
+  assert.strictEqual(R.classify(sh('a', '2027-01-09', 13.5, 22.5), 'ikebukuro', '2027-01-09').key, 'early'); // 土
+  assert.strictEqual(R.classify(sh('a', '2027-01-09', 13.5, 22.5), 'sannomiya', '2027-01-09'), null);
+  assert.strictEqual(R.classify(sh('a', '2027-01-05', 23.5, 29), 'sannomiya', '2027-01-05').key, 'late');
+});
+
+var STAFF = [
+  { id: 'm', name: '月給さん', store: 'ikebukuro', kind: 'monthly', allowOvertime: true },
+  { id: 'p', name: 'バイトさん', store: 'ikebukuro', kind: 'part' }
+];
+
+t('月給の人の割増（見本の契約：時給1,000円・固定30,000円）', function () {
+  // 日〜金の6日、20:00-29:00（休憩21:00-22:00）＝実働48時間・深夜42時間
+  var s = ['01-03', '01-04', '01-05', '01-06', '01-07', '01-08'].map(function (d) { return sh('m', '2027-' + d, 20, 29, 21); });
+  var pr = R.monthlyPremium(s, ST);
+  assert.strictEqual(pr.netMin, 48 * 60);
+  assert.strictEqual(pr.nightMin, 42 * 60);
+  assert.strictEqual(pr.overWeekMin, 8 * 60);           // 週40時間を超えた8時間
+  assert.strictEqual(pr.premiumYen, 8 * 1250 + 42 * 250); // 残業25%込み＋深夜25%
+  var r = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: s, settings: ST });
+  assert.ok(r.issues.some(function (x) { return x.rule === 'week40' && x.level === 'warn'; }), '月給の人の週40時間超えは印だけ');
+  assert.ok(!r.issues.some(function (x) { return x.rule === 'premium'; }), '20,500円は固定30,000円に収まる');
+});
+
+t('月給の人：7日続けて働くと確定できず、割増が固定を超えても確定できない', function () {
+  var s = ['01-03', '01-04', '01-05', '01-06', '01-07', '01-08', '01-09'].map(function (d) { return sh('m', '2027-' + d, 19, 29, 20); });
+  var r = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: s, settings: ST });
+  var rules = r.issues.filter(function (x) { return x.level === 'block'; }).map(function (x) { return x.rule; });
+  assert.ok(rules.indexOf('dayoff') >= 0);
+  assert.ok(rules.indexOf('premium') >= 0);
+  assert.strictEqual(R.monthlyPremium(s, ST).holidayMin, 9 * 60, '土曜が法定休日の労働');
+});
+
+t('アルバイト：8時間ちょうどは可、超えたら確定できない', function () {
+  var ok = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: [sh('p', '2027-01-05', 20, 29, 21)], settings: ST });
+  assert.strictEqual(ok.issues.filter(function (x) { return x.level !== 'warn'; }).length, 0);
+  var ng = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: [sh('p', '2027-01-05', 19, 29, 21)], settings: ST });
+  assert.ok(ng.issues.some(function (x) { return x.rule === 'day8' && x.level === 'block'; }));
+});
+
+t('アルバイト：週の上限を超えたら理由が要る。理由を書けば確定できる', function () {
+  var s = ['01-04', '01-05', '01-06', '01-07'].map(function (d) { return sh('p', '2027-' + d, 20, 29, 21); }); // 8h×4=32h
+  var r = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: s, settings: ST });
+  var w = r.issues.filter(function (x) { return x.rule === 'partWeek'; });
+  assert.strictEqual(w.length, 1);
+  assert.strictEqual(r.canConfirm, false);
+  var ov = {}; ov[w[0].key] = '年末の欠員の穴埋め';
+  var r2 = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: s, overrides: ov, settings: ST });
+  assert.strictEqual(r2.issues.filter(function (x) { return x.rule === 'partWeek'; })[0].overridden, true);
+});
+
+t('アルバイト：前の月をまたぐ週も数える', function () {
+  // 2026/12/27(日)〜2027/1/2(土)：12月に3日・1月に1日で32時間
+  var s = [sh('p', '2026-12-29', 20, 29, 21), sh('p', '2026-12-30', 20, 29, 21), sh('p', '2026-12-31', 20, 29, 21), sh('p', '2027-01-02', 20, 29, 21)];
+  var r = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: s, settings: ST });
+  assert.ok(r.issues.some(function (x) { return x.rule === 'partWeek'; }));
+});
+
+t('アルバイト：先月月の上限を超えた人は、今月も超えると確定できない', function () {
+  var s = [];
+  for (var d = 1; d <= 31; d += 2) if (d <= 29) s.push(sh('p', '2027-01-' + (d < 10 ? '0' + d : d), 20, 29, 21)); // 15日×8h=120h
+  s.push(sh('p', '2027-01-31', 20, 24)); // +4h → 124時間（見本の上限110時間を超える）
+  var r1 = R.check({ store: 'ikebukuro', period: '2027-01-2', staff: STAFF, shifts: s, prevMonthMin: { p: 100 * 60 }, settings: ST });
+  assert.strictEqual(r1.issues.filter(function (x) { return x.rule === 'partMonth'; })[0].level, 'reason');
+  var r2 = R.check({ store: 'ikebukuro', period: '2027-01-2', staff: STAFF, shifts: s, prevMonthMin: { p: 125 * 60 }, settings: ST });
+  assert.strictEqual(r2.issues.filter(function (x) { return x.rule === 'partMonth'; })[0].level, 'block');
+});
+
+t('休憩が足りない・勤務の最初に置いた休憩は確定できない', function () {
+  var a = sh('p', '2027-01-05', 14.5, 23); a.brk = { start: H(14.5), len: 60 }; a.brkManual = true;
+  var r = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: [a] });
+  assert.ok(r.issues.some(function (x) { return x.rule === 'break' && x.level === 'block'; }));
+  var b = sh('p', '2027-01-05', 14.5, 23);
+  var r2 = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: [b] });
+  assert.ok(r2.issues.some(function (x) { return x.rule === 'break'; }), '休憩なし');
+});
+
+t('早番が週4回は確定できない', function () {
+  var s = ['01-04', '01-05', '01-06', '01-07'].map(function (d) { return sh('p', '2027-' + d, 14.5, 23, 19); });
+  var r = R.check({ store: 'sannomiya', period: '2027-01-1', staff: [{ id: 'p', name: 'x', store: 'sannomiya', kind: 'part' }], shifts: s });
+  assert.ok(r.issues.some(function (x) { return x.rule === 'type-early' && x.level === 'block'; }));
+});
+
+t('人がいない時間は印だけ', function () {
+  var r = R.check({ store: 'sannomiya', period: '2027-01-1', staff: [{ id: 'p', name: 'x', store: 'sannomiya', kind: 'part' }], shifts: [sh('p', '2027-01-05', 19, 23)] });
+  var cov = r.issues.filter(function (x) { return x.rule === 'cover' && x.scope.indexOf('2027-01-05') === 0; });
+  assert.strictEqual(cov.length, 2); // 14:30〜19:00 と 23:00〜29:00
+  assert.ok(cov.every(function (x) { return x.level === 'warn'; }));
+});
+
+t('希望で×の日に入れたら印', function () {
+  var r = R.check({ store: 'sannomiya', period: '2027-01-1', staff: [{ id: 'p', name: 'x', store: 'sannomiya', kind: 'part' }],
+    shifts: [sh('p', '2027-01-05', 19, 23)], hopes: [{ staffId: 'p', date: '2027-01-05', value: 'x' }] });
+  assert.ok(r.issues.some(function (x) { return x.rule === 'hope' && x.level === 'warn'; }));
+});
+
+t('上限や契約が未入力なら確定できない', function () {
+  var r = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: [] });
+  assert.strictEqual(r.canConfirm, false);
+  assert.strictEqual(r.issues.filter(function (x) { return x.rule === 'settings' && x.level === 'block'; }).length, 2);
+  var r2 = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: [], settings: ST });
+  assert.ok(!r2.issues.some(function (x) { return x.rule === 'settings'; }));
+});
+
+console.log('\n' + passed + ' 件 OK');
