@@ -207,7 +207,7 @@
     $('btnHope').disabled = !ready || S.view !== 'draft' || S.conflict;
     $('btnStaff').disabled = !ready;
     $('btnCopy').disabled = !ready;
-    $('btnImage').disabled = !ready || !finalInPeriod().length;
+    $('btnImage').disabled = !ready;
     var chip = $('confirmedChip');
     if (S.info.status === 'final' && S.info.confirmedAt) { chip.textContent = '確定済み ' + fmtJst(S.info.confirmedAt); chip.hidden = false; }
     else chip.hidden = true;
@@ -712,7 +712,7 @@
       idx[k] = s;
       if (!inRows[s.staffId]) {
         var p = personById(s.staffId);
-        if (!p) return { error: '確定の中に、在籍していない人のシフトがあります（' + dayLabel(s.date) + '）。「スタッフ」で在籍に戻すか、作成中で直して確定し直してください。' };
+        if (!p) return { error: '確定の中に、在籍を外した人のシフトがあるため作れません（' + dayLabel(s.date) + '）。スプレッドシートの「スタッフ」タブでその人の在籍を TRUE に戻すと作れます。' };
         inRows[p.id] = true; extra.push(p);
       }
     }
