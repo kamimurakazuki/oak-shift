@@ -78,12 +78,14 @@
     if (qs.get('local') === '1') {
       S.api = new A.LocalApi(); S.local = true;
     } else {
-      var key = qs.get('k');
+      // 鍵はリンクの「#k=」で受け取る（# のあとはサーバーに送られない）。前の形の「?k=」も読む
+      var hs = new URLSearchParams(String(location.hash || '').replace(/^#/, ''));
+      var key = hs.get('k') || qs.get('k');
       if (key) {
         try { localStorage.setItem('oakShiftKey', key); } catch (e) { /* 保存できなくても続ける */ }
-        qs.delete('k');
-        var rest = qs.toString();
-        history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+        qs.delete('k'); hs.delete('k');
+        var rest = qs.toString(), hrest = hs.toString();
+        history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + (hrest ? '#' + hrest : ''));
       } else {
         try { key = localStorage.getItem('oakShiftKey'); } catch (e2) { key = ''; }
       }

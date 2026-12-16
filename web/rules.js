@@ -17,6 +17,9 @@
     partHalfMin: 0,
     partMonthMin: 0,
     maxEndMin: 29 * 60 + 30,    // 終わりは29:30まで
+    closeStartMin: 29 * 60,     // 29:00 以降に終わる勤務＝締めまでいる勤務
+    closeMaxMin: 7 * 60 + 30,   // 締めまでいる日は予定の実働7時間30分まで（締めが30分延びても8時間に収まるように）
+    closeMarginMin: 30,         // 締めが延びる見込み（週の上限の余白を見るときに使う）
     breakEdgeMin: 30,           // 休憩は出勤直後・退勤直前の30分には入れない
     breakWindow: [19 * 60, 23 * 60], // 休憩は2人いる19〜23時に取る
     breakStepMin: 15,
@@ -27,8 +30,8 @@
       { key: 'early', label: '早番', start: 870, end: 1380, maxPerWeek: 3, breakMin: 60,
         weekendStart: 810, weekendEnd: 1350, weekendStores: ['ikebukuro'] },
       { key: 'mid', label: '中番', start: 1140, end: 1410, maxPerWeek: 0 },
-      { key: 'late', label: '遅番', start: 1410, end: 1740, maxPerWeek: 5 },
-      { key: 'through', label: '通し', start: 1200, end: 1740, maxPerWeek: 3, breakMin: 60 }
+      { key: 'late', label: '遅番', start: 1410, end: 1740, maxPerWeek: 4 }, // 23:30〜29:00。週5回は締めの延びで週30時間に近づくので4回まで
+      { key: 'through', label: '通し', start: 1230, end: 1740, maxPerWeek: 3, breakMin: 60 } // 20:30〜29:00（締めが延びても8時間に収まるよう30分遅く始める）
     ],
     open: {                     // 営業時間（人がいない時間の印に使う）
       ikebukuro: { weekday: [870, 1740], weekend: [810, 1740] },
@@ -265,6 +268,8 @@
       var n = netMin(s);
       if (n > st.dailyMaxMin) add(p.allowOvertime ? 'warn' : 'block', 'day8', s.staffId, d,
         name + '：' + md(d) + ' 1日の実働が ' + fmtDur(n) + '（8時間まで）', [d]);
+      else if (st.closeMaxMin && s.end >= st.closeStartMin && n > st.closeMaxMin) add(p.allowOvertime ? 'warn' : 'block', 'close', s.staffId, d,
+        name + '：' + md(d) + ' 締めまでいる日の実働が ' + fmtDur(n) + '（' + fmtDur(st.closeMaxMin) + 'まで。締めが延びても8時間に収まるように、始まりを遅らせてください）', [d]);
     });
 
     // 週ごと（期間にかかる週。前後の期間のシフトも数える）
@@ -281,6 +286,11 @@
         var wd = ws.map(function (s) { return s.date; });
         if (tot > st.weekMaxMin) add(p.allowOvertime ? 'warn' : 'block', 'week40', p.id, w, p.name + '：' + label + 'が ' + fmtDur(tot) + '（週40時間まで）', wd);
         if (p.kind !== 'monthly' && st.partWeekMin && tot > st.partWeekMin) add('reason', 'partWeek', p.id, w, p.name + '：' + label + 'が ' + fmtDur(tot) + '（週' + fmtDur(st.partWeekMin) + 'まで）', wd);
+        else if (p.kind !== 'monthly' && st.partWeekMin && st.closeMarginMin) {
+          var closes = ws.filter(function (s) { return s.end >= st.closeStartMin; });
+          var worst = tot + closes.length * st.closeMarginMin;
+          if (closes.length && worst > st.partWeekMin) add('warn', 'closeMargin', p.id, w, p.name + '：' + label + 'は予定 ' + fmtDur(tot) + 'ですが、締めが' + st.closeMarginMin + '分ずつ延びると ' + fmtDur(worst) + '（週' + fmtDur(st.partWeekMin) + 'まで）', closes.map(function (s) { return s.date; }));
+        }
         var days = {}; ws.forEach(function (s) { days[s.date] = 1; });
         if (Object.keys(days).length >= 7) add('block', 'dayoff', p.id, w, p.name + '：' + label + 'に休みがありません（週1日は休み）', wd);
         st.types.forEach(function (ty) {

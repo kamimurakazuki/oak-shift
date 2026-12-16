@@ -232,8 +232,8 @@ t('staffSave：送られなかった人（在籍を外した人）は消えな�
 
 t('週の上限：confirm は理由が要り、理由を書けば確定できる（上限は設定タブの値）', function () {
   var J = '2027-01-1', b = { start: 1260, len: 60 };
-  var four = ['2027-01-04', '2027-01-05', '2027-01-06'].map(function (d) { return shift(staffA.id, d, 1200, 1740, b); }) // 通し 8h×3
-    .concat([shift(staffA.id, '2027-01-07', 870, 1380, { start: 1140, len: 60 })]);                                   // 早番 7.5h → 31.5h
+  var four = ['2027-01-04', '2027-01-05', '2027-01-06'].map(function (d) { return shift(staffA.id, d, 1230, 1740, b); }) // 通し 7.5h×3
+    .concat([shift(staffA.id, '2027-01-07', 870, 1380, { start: 1140, len: 60 })]);                                   // 早番 7.5h → 30h
   var s = authed({ action: 'save', store: STORE, period: J, baseRev: 0, shifts: four, overrides: {} });
   var c = authed({ action: 'confirm', store: STORE, period: J, baseRev: s.rev });
   assert.strictEqual(c.code, 'blocked');

@@ -87,7 +87,7 @@ var loaded;
     var e = await fails(api.confirm({ store: store, period: period, baseRev: s1.rev }), 'blocked');
     assert.ok(e.issues && e.issues.some(function (x) { return x.rule === 'day8' && x.level === 'block'; }), 'day8 が出るはず');
     // 直す：始まりを遅らせて実働8時間以内に
-    victim.start = 1200; victim.end = 1740; victim.brk = null; victim.brkManual = false;
+    victim.start = 1230; victim.end = 1740; victim.brk = null; victim.brkManual = false;
     dates.forEach(function (day) { R.placeBreaks(shifts.filter(function (s) { return s.date === day; }), R.DEFAULT_SETTINGS, store); });
     var s2 = await api.save({ store: store, period: period, baseRev: s1.rev, shifts: shifts, overrides: {} });
     var ST = A.mergeSettings(R.DEFAULT_SETTINGS, loaded.settings); // 画面と同じく、読み込んだ上限と契約で数える
