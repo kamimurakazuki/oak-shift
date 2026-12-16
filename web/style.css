@@ -232,3 +232,8 @@ table.staff .ot { font-size: 12px; max-width: 150px; display: flex; gap: 4px; al
   .dv-tick { font-size: 10px; }
   .dayview .dv-head button { padding: 5px 8px; font-size: 12px; }
 }
+
+/* スタッフ用の画像 */
+.img-box .img-prev { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; overflow: auto; max-height: 62vh; background: #f6f7f9; }
+.img-box .img-prev img { display: block; width: 100%; min-width: 640px; height: auto; }
+.img-box .img-warn { color: #b3302a; font-weight: 600; }

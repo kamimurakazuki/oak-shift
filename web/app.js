@@ -207,6 +207,7 @@
     $('btnHope').disabled = !ready || S.view !== 'draft' || S.conflict;
     $('btnStaff').disabled = !ready;
     $('btnCopy').disabled = !ready;
+    $('btnImage').disabled = !ready || !finalInPeriod().length;
     var chip = $('confirmedChip');
     if (S.info.status === 'final' && S.info.confirmedAt) { chip.textContent = '確定済み ' + fmtJst(S.info.confirmedAt); chip.hidden = false; }
     else chip.hidden = true;
@@ -683,11 +684,193 @@
     }, function () { toast('コピーできませんでした。', 'err'); });
   }
 
+  /* ================= 7b スタッフ用の画像 ================= */
+  // 確定したシフトだけを、名前・時刻・型・休憩の1枚の画像にする（時間の合計・金額・月給の印・メモ・人数は載せない）。
+  // 外のライブラリは使わず canvas に直接描く。送るのは小窓のボタンで（iOS は押した直後でないと共有の画面が開かないため、
+  // 先に画像を作っておき、押されたら作ってある画像をそのまま渡す）。
+  var IMG_TYPE_COLOR = { early: ['#fff1d6', '#8a5a00'], mid: ['#e2f3e6', '#2c6e40'], late: ['#e5eafa', '#34509b'], through: ['#f0e5f8', '#6e3a91'] };
+  var IMG_OTHER_COLOR = ['#eceff3', '#4f5a68'];
+  var IMG_FONT = '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif';
+  var imgState = null; // { url, file, name }
+
+  function finalInPeriod() {
+    return S.final.filter(function (s) { return S.dates.indexOf(s.date) >= 0; });
+  }
+  function personById(id) {
+    for (var i = 0; i < S.allStaff.length; i++) if (S.allStaff[i].id === id) return S.allStaff[i];
+    return staffById(id);
+  }
+  // 画像に載せる人と、人×日のシフト。黙って落とす行が出ないよう、合わないときは理由を返して止める
+  function staffImageData() {
+    var list = finalInPeriod();
+    if (!list.length) return { error: 'この期間はまだ確定していません。確定してから作ってください。' };
+    var people = rows().slice(), inRows = {}, idx = {}, extra = [];
+    people.forEach(function (p) { inRows[p.id] = true; });
+    for (var i = 0; i < list.length; i++) {
+      var s = list[i], k = s.staffId + '|' + s.date;
+      if (idx[k]) return { error: '確定の中で、同じ人が同じ日に2回入っています（' + dayLabel(s.date) + '）。作成中で直して確定し直してください。' };
+      idx[k] = s;
+      if (!inRows[s.staffId]) {
+        var p = personById(s.staffId);
+        if (!p) return { error: '確定の中に、在籍していない人のシフトがあります（' + dayLabel(s.date) + '）。「スタッフ」で在籍に戻すか、作成中で直して確定し直してください。' };
+        inRows[p.id] = true; extra.push(p);
+      }
+    }
+    extra.sort(function (a, b) { return (a.order - b.order) || String(a.name).localeCompare(String(b.name), 'ja'); });
+    return { people: people.concat(extra), idx: idx, count: list.length };
+  }
+
+  function drawStaffImage(data) {
+    var dates = S.dates, people = data.people, st = S.settings;
+    var PAD = 24, NAME_W = 140, COL_W = 124, TITLE_H = 70, HEAD_H = 52, ROW_H = 70, FOOT = 10;
+    var W = PAD * 2 + NAME_W + COL_W * dates.length;
+    var H = PAD * 2 + TITLE_H + HEAD_H + ROW_H * Math.max(people.length, 1) + FOOT;
+    var scale = Math.min(2, Math.sqrt(16000000 / (W * H))); // iOS の canvas の上限（約1,670万画素）に収める
+    var cv = document.createElement('canvas');
+    cv.width = Math.round(W * scale); cv.height = Math.round(H * scale);
+    var c = cv.getContext('2d');
+    c.scale(scale, scale);
+    function font(size, weight) { c.font = (weight || 400) + ' ' + size + 'px ' + IMG_FONT; }
+    function text(t, x, y, align) { c.textAlign = align || 'left'; c.fillText(t, x, y); }
+    // 入りきらないときは字を小さくし（minSize まで）、それでも入らなければ末尾を「…」にする
+    function fitText(t, maxW, size, weight, minSize) {
+      font(size, weight);
+      while (size > minSize && c.measureText(t).width > maxW) { size--; font(size, weight); }
+      return fit(t, maxW);
+    }
+    function fit(t, maxW) {
+      if (c.measureText(t).width <= maxW) return t;
+      while (t.length > 1 && c.measureText(t + '…').width > maxW) t = t.slice(0, -1);
+      return t + '…';
+    }
+    function roundRect(x, y, w, h, r) {
+      c.beginPath();
+      c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r);
+      c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
+      c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y);
+      c.closePath();
+    }
+    c.textBaseline = 'alphabetic';
+    c.fillStyle = '#ffffff'; c.fillRect(0, 0, W, H);
+
+    // 見出し：店・期間・確定の日時（確定し直したときに、どれが新しいか分かるように）
+    font(30, 800); c.fillStyle = '#1d2430';
+    text('OAK ' + STORE_NAME[S.store] + '　' + periodLabel(S.period) + '　シフト', PAD, PAD + 32);
+    font(16, 500); c.fillStyle = '#556070';
+    text((S.info.confirmedAt ? '確定 ' + fmtJst(S.info.confirmedAt) : '確定') + '　　休＝休憩の時間', PAD, PAD + 60);
+
+    var gx = PAD, gy = PAD + TITLE_H, gw = NAME_W + COL_W * dates.length, rowsN = Math.max(people.length, 1);
+    var gh = HEAD_H + ROW_H * rowsN;
+
+    // 日付の見出しと土日の色
+    c.fillStyle = '#f3f5f8'; c.fillRect(gx, gy, gw, HEAD_H);
+    dates.forEach(function (d, i) {
+      var x = gx + NAME_W + COL_W * i, w = R.dow(d);
+      if (w === 6 || w === 0) { c.fillStyle = w === 6 ? '#f4f8fe' : '#fdf4f4'; c.fillRect(x, gy + HEAD_H, COL_W, ROW_H * rowsN); }
+      c.fillStyle = w === 6 ? '#2f6fb5' : (w === 0 ? '#c0392b' : '#1d2430');
+      font(21, 800); text(String(+d.slice(8)), x + COL_W / 2 - 10, gy + 34, 'center');
+      font(15, 600); text(WD[w], x + COL_W / 2 + 16, gy + 34, 'center');
+    });
+    font(15, 600); c.fillStyle = '#556070'; text('名前', gx + 12, gy + 33);
+
+    // 人ごとの行
+    var drawn = 0;
+    people.forEach(function (p, r) {
+      var y = gy + HEAD_H + ROW_H * r;
+      c.fillStyle = '#fafbfc'; c.fillRect(gx, y, NAME_W, ROW_H);
+      c.fillStyle = '#1d2430';
+      text(fitText(String(p.name), NAME_W - 20, 17, 700, 11), gx + 12, y + ROW_H / 2 + 6);
+      dates.forEach(function (d, i) {
+        var s = data.idx[p.id + '|' + d]; if (!s) return;
+        drawn++;
+        var x = gx + NAME_W + COL_W * i, cx = x + COL_W / 2;
+        var ty = R.classify(s, S.store, d, st), col = ty && IMG_TYPE_COLOR[ty.key] ? IMG_TYPE_COLOR[ty.key] : IMG_OTHER_COLOR;
+        c.fillStyle = col[0]; roundRect(x + 4, y + 4, COL_W - 8, ROW_H - 8, 7); c.fill();
+        c.fillStyle = '#1d2430'; text(fitText(fmt(s.start) + '-' + fmt(s.end), COL_W - 12, 16, 700, 11), cx, y + 24, 'center');
+        if (ty) { c.fillStyle = col[1]; font(13, 700); text(ty.label, cx, y + 43, 'center'); }
+        var b = s.brk && s.brk.len > 0 ? s.brk : null;
+        if (b) { c.fillStyle = '#3d4754'; text(fitText('休 ' + fmt(b.start) + '-' + fmt(b.start + b.len), COL_W - 12, 13, 500, 10), cx, y + 61, 'center'); }
+      });
+    });
+    if (!people.length) { font(15, 500); c.fillStyle = '#556070'; text('スタッフがいません', gx + 12, gy + HEAD_H + 40); }
+
+    // 罫線
+    c.strokeStyle = '#d5dbe3'; c.lineWidth = 1;
+    c.beginPath();
+    for (var r = 0; r <= rowsN; r++) { var yy = gy + HEAD_H + ROW_H * r + 0.5; c.moveTo(gx, yy); c.lineTo(gx + gw, yy); }
+    for (var i = 1; i <= dates.length; i++) { var xx = gx + NAME_W + COL_W * i + 0.5; c.moveTo(xx, gy); c.lineTo(xx, gy + gh); }
+    c.stroke();
+    c.strokeStyle = '#9aa5b3'; c.lineWidth = 1.5;
+    c.strokeRect(gx + 0.5, gy + 0.5, gw - 1, gh - 1);
+    c.beginPath(); c.moveTo(gx + NAME_W + 0.5, gy); c.lineTo(gx + NAME_W + 0.5, gy + gh); c.stroke();
+
+    if (drawn !== data.count) return { error: '画像に載せた数（' + drawn + '件）が確定の数（' + data.count + '件）と合わないため、止めました。' };
+    return { canvas: cv };
+  }
+
+  function canvasToBlob(cv) {
+    return new Promise(function (resolve, reject) {
+      if (cv.toBlob) { cv.toBlob(function (b) { if (b) resolve(b); else reject(new Error('blob')); }, 'image/png'); return; }
+      try {
+        var bin = atob(cv.toDataURL('image/png').split(',')[1]), arr = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        resolve(new Blob([arr], { type: 'image/png' }));
+      } catch (e) { reject(e); }
+    });
+  }
+  function dropStaffImage() {
+    if (imgState && imgState.url) { try { URL.revokeObjectURL(imgState.url); } catch (e) { /* 何もしない */ } }
+    imgState = null;
+  }
+  function openStaffImage() {
+    closeEditor(false);
+    var data = staffImageData();
+    if (data.error) { toast(data.error, 'err', 7000); return; }
+    var out;
+    try { out = drawStaffImage(data); } catch (e) { toast('画像を作れませんでした。', 'err'); return; }
+    if (out.error) { toast(out.error, 'err', 7000); return; }
+    var store = S.store, period = S.period;
+    canvasToBlob(out.canvas).then(function (blob) {
+      if (store !== S.store || period !== S.period) return; // 作っている間に店や期間を変えた
+      dropStaffImage();
+      var name = 'OAK_' + STORE_NAME[store] + '_' + period.slice(0, 4) + '年' + (+period.slice(5, 7)) + '月' + (period.slice(8) === '1' ? '前半' : '後半') + '_シフト.png';
+      var file = null;
+      try { file = new File([blob], name, { type: 'image/png' }); } catch (e) { file = null; }
+      imgState = { url: URL.createObjectURL(blob), file: file, name: name };
+      var share = false;
+      try { share = !!(file && navigator.share && navigator.canShare && navigator.canShare({ files: [file] })); } catch (e2) { share = false; }
+      var warn = S.final.length && draftDiffersFromFinal()
+        ? '<p class="note img-warn">確定のあとに作成中で直した分は入っていません。入れるときは確定し直してください。</p>' : '';
+      openModal('<div class="modal-box wide img-box"><h2>スタッフ用の画像（' + esc(STORE_NAME[store] + ' ' + periodLabel(period)) + '）</h2>' + warn +
+        '<p class="note">確定したシフトの名前・時間・休憩だけを載せています（時間の合計や金額は載せません）。' +
+        'うまく送れないときは、画像を長押し（Mac は右クリック）して保存してください。</p>' +
+        '<div class="img-prev"><img src="' + imgState.url + '" alt="' + esc(STORE_NAME[store] + ' ' + periodLabel(period)) + 'のシフト"></div>' +
+        '<div class="modal-actions">' +
+        (share ? '<button type="button" data-act="imgShare" class="primary">LINE などに送る</button>' : '') +
+        '<button type="button" data-act="imgSave"' + (share ? '' : ' class="primary"') + '>画像を保存</button>' +
+        '<button type="button" data-act="mclose">閉じる</button></div></div>');
+    }, function () { toast('画像を作れませんでした。', 'err'); });
+  }
+  function shareStaffImage() {
+    if (!imgState || !imgState.file) return;
+    navigator.share({ files: [imgState.file] }).catch(function (e) {
+      if (e && e.name === 'AbortError') return; // 自分でやめたとき
+      toast('送れませんでした。「画像を保存」か、画像の長押しで保存してください。', 'err', 6000);
+    });
+  }
+  function saveStaffImage() {
+    if (!imgState) return;
+    var a = document.createElement('a');
+    a.href = imgState.url; a.download = imgState.name;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  }
+
   /* ================= 8 ダイアログ ================= */
   function openModal(html) {
     var m = $('modal'); m.innerHTML = html; m.hidden = false;
   }
-  function closeModal() { var m = $('modal'); m.hidden = true; m.innerHTML = ''; S.dayView = null; dayDrag = null; }
+  function closeModal() { var m = $('modal'); m.hidden = true; m.innerHTML = ''; S.dayView = null; dayDrag = null; dropStaffImage(); }
 
   function openHopeDialog() {
     if (!canEdit()) return;
@@ -995,6 +1178,7 @@
     $('nextPeriod').addEventListener('click', function () { navigate(function () { S.period = shiftPeriod(S.period, 1); }); });
     $('btnConfirm').addEventListener('click', doConfirm);
     $('btnCopy').addEventListener('click', doCopy);
+    $('btnImage').addEventListener('click', openStaffImage);
     $('btnHope').addEventListener('click', openHopeDialog);
     $('btnStaff').addEventListener('click', openStaffDialog);
     $('btnRules').addEventListener('click', function () { closeEditor(false); openRulesDialog(); });
@@ -1053,6 +1237,8 @@
       var b = e.target.closest('button[data-act]'); if (!b) return;
       var a = b.dataset.act;
       if (a === 'mclose') closeModal();
+      else if (a === 'imgShare') shareStaffImage();
+      else if (a === 'imgSave') saveStaffImage();
       else if (a === 'hpHope') runImport('hope');
       else if (a === 'hpDraft') runImport('draft');
       else if (a === 'dvDay') { var di = S.dates.indexOf(S.dayView) + (+b.dataset.dir); if (di >= 0 && di < S.dates.length) { S.dayView = S.dates[di]; renderDayView(); $('modal').scrollTop = 0; } }
