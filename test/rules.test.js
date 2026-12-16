@@ -227,4 +227,81 @@ t('上限や契約が未入力なら確定できない', function () {
   assert.ok(!r2.issues.some(function (x) { return x.rule === 'settings'; }));
 });
 
+/* ---------- 日ごとの図・休憩を置ける範囲・ルール一覧 ---------- */
+
+t('休憩を置ける始まり：出勤直後・退勤直前の30分を除き、15分刻み', function () {
+  var e = sh('p', '2027-01-05', 14.5, 23);                       // 早番 60分
+  var b = R.breakSlots(e, 'ikebukuro', ST);
+  assert.strictEqual(b.len, 60);
+  assert.strictEqual(b.slots[0], H(15));
+  assert.strictEqual(b.slots[b.slots.length - 1], H(21.5));      // 21:30〜22:30 で終わり、退勤の30分前
+  var odd = { staffId: 'p', date: '2027-01-05', start: 864, end: 1410, brk: null, brkManual: false }; // 14:24〜23:30
+  var bo = R.breakSlots(odd, 'ikebukuro', ST);
+  assert.strictEqual(bo.slots[0], 900);                          // 14:24 + 30分 → 15:00 から（15分刻み）
+  assert.strictEqual(R.breakSlots(sh('p', '2027-01-05', 19, 23), 'ikebukuro', ST).len, 0); // 4時間は休憩なし
+  assert.deepStrictEqual(R.breakSlots(sh('p', '2027-01-05', 19, 23), 'ikebukuro', ST).slots, []);
+});
+
+t('自動で置いた休憩は、置ける範囲の中にある', function () {
+  var day = [sh('a', '2027-01-05', 14.5, 23), sh('b', '2027-01-05', 20.5, 29), sh('c', '2027-01-05', 19, 23.5)];
+  R.placeBreaks(day, ST, 'ikebukuro');
+  day.forEach(function (s) {
+    var b = R.breakSlots(s, 'ikebukuro', ST);
+    if (b.len) assert.ok(b.slots.indexOf(s.brk.start) >= 0, s.staffId + ' ' + s.brk.start);
+  });
+});
+
+t('人数の帯：0人の区間は「誰もいません」の印と同じ', function () {
+  [['sannomiya', '2027-01-05', [sh('p', '2027-01-05', 19, 23)]],
+   ['ikebukuro', '2027-01-09', [sh('p', '2027-01-09', 14.5, 23, 19), sh('q', '2027-01-09', 23.5, 29)]],
+   ['ikebukuro', '2027-01-06', [sh('p', '2027-01-06', 14.5, 23), sh('q', '2027-01-06', 20.5, 29)]]].forEach(function (c) {
+    var store = c[0], d = c[1], day = c[2];
+    R.placeBreaks(day, ST, store);
+    var staff = day.map(function (s) { return { id: s.staffId, name: s.staffId, store: store, kind: 'part' }; });
+    var r = R.check({ store: store, period: '2027-01-1', staff: staff, shifts: day, settings: ST });
+    var fromCheck = r.issues.filter(function (x) { return x.rule === 'cover' && x.scope.indexOf(d) === 0; })
+      .map(function (x) { return +x.scope.split('@')[1]; });
+    var oh = R.openHours(store, d, ST), slots = R.dayCount(day, oh[0], oh[1], 15), fromBand = [];
+    slots.forEach(function (x, i) { if (x.n === 0 && (i === 0 || slots[i - 1].n !== 0)) fromBand.push(x.t); });
+    assert.deepStrictEqual(fromBand, fromCheck, store + ' ' + d);
+  });
+});
+
+t('人数の帯：休憩中の人は数えない', function () {
+  var a = sh('a', '2027-01-05', 14.5, 23, 19), b = sh('b', '2027-01-05', 19, 23);
+  var c = R.dayCount([a, b], H(18.75), H(20.25), 15);
+  assert.deepStrictEqual(c.map(function (x) { return x.n; }), [1, 1, 1, 1, 2, 2]); // 18:45 は a だけ、19:00〜19:45 は a が休憩（45分）で b だけ、19:45 から2人
+});
+
+t('池袋の土日は13:30から', function () {
+  assert.deepStrictEqual(R.openHours('ikebukuro', '2027-01-09', ST), [H(13.5), H(29)]);
+  assert.deepStrictEqual(R.openHours('ikebukuro', '2027-01-05', ST), [H(14.5), H(29)]);
+  assert.deepStrictEqual(R.openHours('sannomiya', '2027-01-09', ST), [H(14.5), H(29)]);
+});
+
+t('ルール一覧に、判定に出てくる種類が全部ある', function () {
+  var src = require('fs').readFileSync(require('path').join(__dirname, '..', 'web', 'rules.js'), 'utf8');
+  var keys = {}, m, re = /add\((?:'(?:block|reason|warn)'|p\.allowOvertime \? 'warn' : 'block'), '([a-zA-Z0-9]+)'/g;
+  while ((m = re.exec(src))) keys[m[1]] = true;
+  delete keys.type; // 型の回数は type-早番 などで別に見る
+  var list = R.ruleList(ST), have = {};
+  list.forEach(function (x) { have[x.key] = true; });
+  Object.keys(keys).forEach(function (k) { assert.ok(have[k], k + ' が一覧にない'); });
+  ST.types.forEach(function (ty) { if (ty.maxPerWeek) assert.ok(have['type-' + ty.key], ty.key); });
+  assert.ok(Object.keys(keys).length >= 14, '種類の数 ' + Object.keys(keys).length);
+});
+
+t('ルール一覧の数字は設定から。未入力なら「未設定」', function () {
+  var txt = R.ruleList(ST).map(function (x) { return x.text; }).join('\n');
+  assert.ok(txt.indexOf('1週間 25時間 を超える') >= 0);
+  assert.ok(txt.indexOf('半月 55時間') >= 0);
+  assert.ok(txt.indexOf('30,000円') >= 0);
+  assert.ok(txt.indexOf('29:30 より遅い') >= 0);
+  assert.ok(txt.indexOf('早番・通しは60分') >= 0);
+  var none = R.ruleList(R.DEFAULT_SETTINGS).map(function (x) { return x.text; }).join('\n');
+  assert.ok(none.indexOf('1週間 （未設定） を超える') >= 0);
+  assert.ok(none.indexOf('固定の割増 （未設定）') >= 0);
+  assert.ok(R.ruleList(ST).every(function (x) { return ['block', 'reason', 'warn'].indexOf(x.level) >= 0; }));
+});
+
 console.log('\n' + passed + ' 件 OK');

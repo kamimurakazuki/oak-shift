@@ -159,6 +159,68 @@
     return dayShifts;
   }
 
+  // 休憩を置ける始まりの時刻（breakStepMin 刻み）。休憩がいらない勤務は len 0・空
+  // 入力欄の選択肢と日ごとの図の「置ける範囲」は、どちらもこれを使う
+  function breakSlots(s, store, st) {
+    st = st || DEFAULT_SETTINGS;
+    var len = breakFor(s, store, st), step = st.breakStepMin || 15, edge = st.breakEdgeMin || 0, out = [];
+    if (!len) return { len: 0, slots: out };
+    for (var t = Math.ceil((s.start + edge) / step) * step; t <= s.end - edge - len; t += step) out.push(t);
+    return { len: len, slots: out };
+  }
+
+  // その日の営業時間 [開店, 閉店]（分）
+  function openHours(store, iso, st) {
+    st = st || DEFAULT_SETTINGS;
+    var o = st.open && st.open[store];
+    if (!o) return null;
+    return isWeekend(iso) ? o.weekend : o.weekday;
+  }
+
+  // from〜to を step 分ごとに、働いている人数（休憩中の人は数えない）。人がいない時間の判定と同じ数え方
+  function dayCount(dayShifts, from, to, step) {
+    step = step || 15;
+    var out = [];
+    for (var t = from; t < to; t += step) {
+      var n = 0;
+      dayShifts.forEach(function (s) { if (onDuty(s, t)) n++; });
+      out.push({ t: t, n: n });
+    }
+    return out;
+  }
+
+  // 今のルールの一覧（数字は設定から）。level は check と同じ：block 直すまで確定できない／reason 理由を書けば確定できる／warn 確認だけ
+  function ruleList(st) {
+    st = st || DEFAULT_SETTINGS;
+    var out = [], unset = '（未設定）';
+    function dur(m) { return m > 0 ? fmtDur(m) : unset; }
+    function add(level, key, text) { out.push({ level: level, key: key, text: text }); }
+    var otNote = '「1日8時間・週40時間を超えてもよい」にした人は印だけ';
+    var brkTypes = st.types.filter(function (ty) { return ty.breakMin; }).map(function (ty) { return ty.label; });
+    add('block', 'settings', '設定タブの上限（アルバイトの週・半月・月）と月給の人の契約が入っていない');
+    add('block', 'time', '始まりと終わりの時刻が正しくない、または終わりが ' + fmtTime(st.maxEndMin) + ' より遅い');
+    add('block', 'break', '休憩が足りない（働く時間が6時間を超えたら45分、8時間を超えたら60分' +
+      (brkTypes.length ? '。' + brkTypes.join('・') + 'は60分' : '') + '）、または出勤直後・退勤直前の' + st.breakEdgeMin + '分に入っている');
+    add('block', 'day8', '1日の実働が ' + fmtDur(st.dailyMaxMin) + ' を超える（ちょうどは可）。' + otNote);
+    add('block', 'close', fmtTime(st.closeStartMin) + ' まで働く日の実働が ' + fmtDur(st.closeMaxMin) + ' を超える（締めが延びても8時間に収まるように）。' + otNote);
+    add('block', 'week40', '1週間（日〜土）の実働が ' + fmtDur(st.weekMaxMin) + ' を超える。' + otNote);
+    add('block', 'dayoff', '1週間（日〜土）に休みが1日もない');
+    st.types.forEach(function (ty) {
+      if (ty.maxPerWeek) add('block', 'type-' + ty.key, ty.label + 'は1週間に' + ty.maxPerWeek + '回まで');
+    });
+    add('block', 'partMonth', '先月 ' + dur(st.partMonthMin) + ' を超えたアルバイトが、今月も超える');
+    var c = st.monthly;
+    add('block', 'monthHours', '月給の人が1か月 ' + (c && c.maxMonthMin ? fmtDur(c.maxMonthMin) : unset) + ' を超える');
+    add('block', 'premium', '月給の人の深夜・残業の割増が、固定の割増 ' + (c && c.fixedPremiumYen ? yen(c.fixedPremiumYen) : unset) + ' を超える');
+    add('reason', 'partWeek', 'アルバイトが1週間 ' + dur(st.partWeekMin) + ' を超える');
+    add('reason', 'partHalf', 'アルバイトが半月 ' + dur(st.partHalfMin) + ' を超える');
+    add('reason', 'partMonth', 'アルバイトが1か月 ' + dur(st.partMonthMin) + ' を超える（翌月は必ず以内に戻す）');
+    add('warn', 'cover', '営業時間の中に誰もいない時間がある（休憩で誰もいなくなる時間も）');
+    add('warn', 'hope', '希望で「×（出られない）」の日に入れている');
+    add('warn', 'closeMargin', 'アルバイトの1週間が、締めが' + st.closeMarginMin + '分ずつ延びると ' + dur(st.partWeekMin) + ' を超える');
+    return out;
+  }
+
   /* ---------- 型 ---------- */
   function classify(s, store, iso, st) {
     st = st || DEFAULT_SETTINGS;
@@ -362,6 +424,7 @@
     DEFAULT_SETTINGS: DEFAULT_SETTINGS,
     parseTime: parseTime, parseRange: parseRange, fmtTime: fmtTime, fmtDur: fmtDur, hoursToMin: hoursToMin, minToHours: minToHours,
     requiredBreakMin: requiredBreakMin, breakFor: breakFor, netMin: netMin, nightMin: nightMin, placeBreaks: placeBreaks,
+    breakSlots: breakSlots, openHours: openHours, dayCount: dayCount, onDuty: onDuty, ruleList: ruleList,
     classify: classify, typeTimes: typeTimes, monthlyPremium: monthlyPremium, summarize: summarize, check: check,
     periodDates: periodDates, periodOf: periodOf, weekStartOf: weekStartOf, addDays: addDays, dow: dow,
     monthKey: monthKey, prevMonth: prevMonth, isWeekend: isWeekend, md: md, yen: yen

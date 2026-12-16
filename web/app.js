@@ -64,7 +64,8 @@
     loading: false, loadSeq: 0, loadError: '',
     sel: null, ed: null, hl: '',
     dirty: false, saveTimer: null, saveChain: null, saveState: '', conflict: false,
-    panelOpen: true
+    panelOpen: true,
+    dayView: null   // 日ごとの図を開いている日（'YYYY-MM-DD'）
   };
 
   /* ================= 3 起動 ================= */
@@ -188,6 +189,7 @@
   function renderAll() {
     renderTop(); renderBanner(); renderGrid(); renderPanel();
     if (S.ed) positionEditor();
+    if (S.dayView) renderDayView();
   }
 
   function renderTop() {
@@ -281,7 +283,7 @@
     var h = '<table class="grid"><thead><tr><th class="c-name">名前</th><th class="c-h1">この<br>半月</th><th class="c-h2">この月</th>';
     dates.forEach(function (d) {
       var w = R.dow(d), cls = w === 6 ? 'sat' : (w === 0 ? 'sun' : '');
-      h += '<th class="dayh ' + cls + '" data-date="' + d + '"><div class="dn">' + (+d.slice(8)) + '<span class="dw"> ' + WD[w] + '</span></div>' +
+      h += '<th class="dayh ' + cls + '" data-date="' + d + '" title="押すと、この日の図（時間ごとの人数と休憩）が開きます"><div class="dn">' + (+d.slice(8)) + '<span class="dw"> ' + WD[w] + '</span></div>' +
         '<div class="cnt">' + (count[d] || 0) + '人' + (coverDays[d] ? '<span class="cover-mark" title="人がいない時間があります">空き</span>' : '') + '</div></th>';
     });
     h += '</tr></thead><tbody>';
@@ -433,10 +435,8 @@
     if (refocus) focusCell(ed.staffId, ed.date);
   }
   function breakOptions(s) {
-    var len = R.breakFor(s, S.store, S.settings), step = S.settings.breakStepMin || 15, edge = S.settings.breakEdgeMin;
-    var out = [];
+    var bs = R.breakSlots(s, S.store, S.settings), len = bs.len, out = bs.slots.slice();
     if (!len) return { len: 0, options: out };
-    for (var t = Math.ceil((s.start + edge) / step) * step; t <= s.end - edge - len; t += step) out.push(t);
     if (s.brk && s.brk.len > 0 && out.indexOf(s.brk.start) < 0) { out.push(s.brk.start); out.sort(function (a, b) { return a - b; }); }
     return { len: len, options: out };
   }
@@ -471,6 +471,7 @@
       h += '</select><button type="button" data-act="brkauto"' + (bo.len && s.brkManual ? '' : ' disabled') + '>自動に戻す</button></div>';
       h += '<div class="row"><label for="edNote">メモ</label><input type="text" id="edNote" value="' + esc(s.note || '') + '" autocomplete="off"></div>';
     }
+    h += '<div class="row"><button type="button" data-act="dayview">この日の図（時間ごとの人数と休憩）</button></div>';
     h += '<div class="row">' + (s ? '<button type="button" class="danger" data-act="off">休み（消す）</button>' : '') +
       '<button type="button" class="close" data-act="close">閉じる</button></div>';
     ep.innerHTML = h;
@@ -539,6 +540,7 @@
     if (act === 'range') { applyRange(); return; }
     if (act === 'off') { closeEditor(true); clearShift(ed.staffId, ed.date); return; }
     if (act === 'brkauto') { resetBreak(ed.staffId, ed.date); renderEditor(); positionEditor(); return; }
+    if (act === 'dayview') { var dd = ed.date; closeEditor(false); openDayView(dd); return; }
   }
   function applyRange() {
     var ed = S.ed; if (!ed) return;
@@ -685,7 +687,7 @@
   function openModal(html) {
     var m = $('modal'); m.innerHTML = html; m.hidden = false;
   }
-  function closeModal() { var m = $('modal'); m.hidden = true; m.innerHTML = ''; }
+  function closeModal() { var m = $('modal'); m.hidden = true; m.innerHTML = ''; S.dayView = null; dayDrag = null; }
 
   function openHopeDialog() {
     if (!canEdit()) return;
@@ -777,6 +779,201 @@
   }
 
   /* ================= 9 イベント ================= */
+  /* ================= 8b 日ごとの図・ルール一覧 ================= */
+  var dayDrag = null;   // 休憩を引っ張っている間の状態
+  function dayShiftsOf(date) {
+    var ids = storeIds();
+    return shiftsForView().filter(function (s) { return s.date === date && ids[s.staffId]; });
+  }
+  function openDayView(date) {
+    closeEditor(false);
+    S.dayView = date;
+    renderDayView();
+  }
+  // 横軸：その日の営業時間と、勤務・希望の最初と最後から決める（1時間単位で切りのよい所まで）
+  function dayAxis(date, spans) {
+    var oh = R.openHours(S.store, date, S.settings) || [870, 1740], lo = oh[0], hi = oh[1];
+    spans.forEach(function (x) { lo = Math.min(lo, x.start); hi = Math.max(hi, x.end); });
+    lo = Math.floor(lo / 60) * 60; hi = Math.ceil(hi / 60) * 60;
+    return { from: lo, to: hi, open: oh };
+  }
+  function dvPos(ax, a, b) {
+    var span = ax.to - ax.from, x1 = Math.max(a, ax.from), x2 = Math.min(b, ax.to);
+    return 'left:' + ((x1 - ax.from) / span * 100).toFixed(3) + '%;width:' + (Math.max(0, x2 - x1) / span * 100).toFixed(3) + '%';
+  }
+  function dvBack(ax) {
+    var st = S.settings, w = st.breakWindow, h = '';
+    if (ax.open[0] > ax.from) h += '<div class="dv-closed" style="' + dvPos(ax, ax.from, ax.open[0]) + '"></div>';
+    if (ax.open[1] < ax.to) h += '<div class="dv-closed" style="' + dvPos(ax, ax.open[1], ax.to) + '"></div>';
+    if (w) h += '<div class="dv-want" style="' + dvPos(ax, w[0], w[1]) + '"></div>';
+    return h;
+  }
+  function renderDayView() {
+    var date = S.dayView; if (!date) return;
+    if (S.loading) return;
+    if (S.loadError || S.dates.indexOf(date) < 0 || !S.settings) { closeModal(); return; }
+    var st = S.settings, edit = canEdit(), list = dayShiftsOf(date), byId = {};
+    list.forEach(function (s) { byId[s.staffId] = s; });
+    var people = rows().filter(function (p) { return byId[p.id]; });
+    var hopeOnly = S.view === 'draft' ? rows().filter(function (p) {
+      var hv = S.hopeIdx[p.id + '|' + date]; return !byId[p.id] && hv && typeof hv.start === 'number';
+    }) : [];
+    // 図の幅は勤務と、12時〜30時に収まる希望で決める（「23-39」のような書き間違いで図が伸びないように）
+    var spans = list.slice();
+    hopeOnly.forEach(function (p) { var hv = S.hopeIdx[p.id + '|' + date]; if (hv.start >= 720 && hv.end <= 1800 && hv.end > hv.start) spans.push(hv); });
+    var ax = dayAxis(date, spans), i = S.dates.indexOf(date);
+
+    var h = '<div class="modal-box wide dayview"><div class="dv-head">' +
+      '<button type="button" data-act="dvDay" data-dir="-1"' + (i > 0 ? '' : ' disabled') + '>◀ 前の日</button>' +
+      '<h2>' + esc(STORE_NAME[S.store]) + '　' + dayLabel(date) + (S.view === 'final' ? '（確定）' : '') + '</h2>' +
+      '<button type="button" data-act="dvDay" data-dir="1"' + (i < S.dates.length - 1 ? '' : ' disabled') + '>次の日 ▶</button></div>';
+    h += '<p class="note">' + (edit
+      ? '休憩（濃い灰色）は横に引っ張るか、◀ ▶ で15分ずつ動かせます。点線の枠が、その人が休憩を置ける範囲です。'
+      : (S.view === 'final' ? '確定の内容です（見るだけ）。直すときは「作成中」で開いてください。' : '見るだけです。')) + '</p>';
+
+    h += '<div class="dv">';
+    // 時刻の目盛り
+    h += '<div class="dv-row dv-axis"><div class="dv-label"></div><div class="dv-track">';
+    for (var t = ax.from; t <= ax.to; t += 60) {
+      h += '<div class="dv-tick" style="left:' + ((t - ax.from) / (ax.to - ax.from) * 100).toFixed(3) + '%">' + (t / 60) + '</div>';
+    }
+    h += '</div></div>';
+    // 人数の帯（営業時間の中だけ。休憩中の人は数えない）
+    var cnt = R.dayCount(list, ax.open[0], ax.open[1], 15), segs = [];
+    cnt.forEach(function (x) {
+      var last = segs[segs.length - 1];
+      if (last && last.n === x.n) last.end = x.t + 15; else segs.push({ start: x.t, end: x.t + 15, n: x.n });
+    });
+    h += '<div class="dv-row dv-count"><div class="dv-label"><div class="nm">人数</div><div class="sub">休憩中は数えない</div></div><div class="dv-track">' + dvBack(ax);
+    segs.forEach(function (g) {
+      var cls = g.n === 0 ? 'n0' : (g.n === 1 ? 'n1' : 'n2');
+      h += '<div class="dv-seg ' + cls + '" style="' + dvPos(ax, g.start, g.end) + '" title="' + fmt(g.start) + '〜' + fmt(g.end) + '　' + g.n + '人">' +
+        (g.end - g.start >= 60 ? g.n + '人' : (g.end - g.start >= 30 ? g.n : '')) + '</div>';
+    });
+    h += '</div></div>';
+    // 1人1本
+    if (!people.length && !hopeOnly.length) h += '<div class="dv-empty">この日はまだ誰も入っていません。</div>';
+    people.forEach(function (p) {
+      var s = byId[p.id], b = s.brk && s.brk.len > 0 ? s.brk : null, bs = R.breakSlots(s, S.store, st);
+      var ty = R.classify(s, S.store, date, st);
+      h += '<div class="dv-row"><div class="dv-label"><div class="nm">' + esc(p.name) + '</div>' +
+        '<div class="sub">' + fmt(s.start) + '-' + fmt(s.end) + (ty ? '（' + esc(ty.label) + '）' : '') + '</div>' +
+        '<div class="sub dv-brktext">' + (b ? '休 ' + fmt(b.start) + '-' + fmt(b.start + b.len) + (s.brkManual ? '（手で動かした）' : '') : (bs.len ? '休憩が入っていません' : '休憩なし（6時間以内）')) + '</div>';
+      if (edit && bs.len && bs.slots.length) {
+        h += '<div class="btns"><button type="button" data-act="dvMove" data-s="' + esc(p.id) + '" data-dir="-1" aria-label="' + esc(p.name) + 'の休憩を15分早く">◀ 15分</button>' +
+          '<button type="button" data-act="dvMove" data-s="' + esc(p.id) + '" data-dir="1" aria-label="' + esc(p.name) + 'の休憩を15分遅く">15分 ▶</button>' +
+          '<button type="button" data-act="dvAuto" data-s="' + esc(p.id) + '"' + (s.brkManual ? '' : ' disabled') + '>自動</button></div>';
+      }
+      h += '</div><div class="dv-track" data-from="' + ax.from + '" data-to="' + ax.to + '">' + dvBack(ax);
+      h += '<div class="dv-work" style="' + dvPos(ax, s.start, s.end) + '"></div>';
+      if (bs.len && bs.slots.length) {
+        h += '<div class="dv-slot" style="' + dvPos(ax, bs.slots[0], bs.slots[bs.slots.length - 1] + bs.len) + '" title="休憩を置ける範囲 ' +
+          fmt(bs.slots[0]) + '〜' + fmt(bs.slots[bs.slots.length - 1] + bs.len) + '"></div>';
+      }
+      if (b) {
+        h += '<div class="dv-brk' + (edit && bs.slots.length ? ' can' : '') + (s.brkManual ? ' manual' : '') + '" data-s="' + esc(p.id) + '" style="' + dvPos(ax, b.start, b.start + b.len) + '" title="休憩 ' +
+          fmt(b.start) + '〜' + fmt(b.start + b.len) + '">休</div>';
+      }
+      h += '</div></div>';
+    });
+    hopeOnly.forEach(function (p) {
+      var hv = S.hopeIdx[p.id + '|' + date];
+      h += '<div class="dv-row dv-hoperow"><div class="dv-label"><div class="nm">' + esc(p.name) + '</div><div class="sub">希望 ' + fmt(hv.start) + '-' + fmt(hv.end) + '（まだ入っていない）</div>' +
+        (edit ? '<div class="btns"><button type="button" data-act="dvHope" data-s="' + esc(p.id) + '">希望どおりに入れる</button></div>' : '') +
+        '</div><div class="dv-track">' + dvBack(ax) + '<div class="dv-hope" style="' + dvPos(ax, hv.start, hv.end) + '"></div></div></div>';
+    });
+    h += '</div>';
+    h += '<div class="dv-legend"><span><i class="lg-n0"></i>誰もいない</span><span><i class="lg-n1"></i>1人</span><span><i class="lg-n2"></i>2人以上</span>' +
+      '<span><i class="lg-work"></i>勤務</span><span><i class="lg-brk"></i>休憩</span><span><i class="lg-slot"></i>休憩を置ける範囲</span>' +
+      (st.breakWindow ? '<span><i class="lg-want"></i>休憩を取りたい時間（' + fmt(st.breakWindow[0]) + '〜' + fmt(st.breakWindow[1]) + '）</span>' : '') +
+      '<span><i class="lg-closed"></i>営業時間の外</span>' + (hopeOnly.length ? '<span><i class="lg-hope"></i>希望（まだ入っていない）</span>' : '') + '</div>';
+    // この日のチェック結果
+    if (S.view === 'draft') {
+      var iss = S.check.issues.filter(function (x) { return x.dates.indexOf(date) >= 0 && !(x.level === 'reason' && x.overridden); });
+      if (iss.length) {
+        h += '<div class="dv-issues"><h3>この日のチェック結果</h3>';
+        iss.sort(function (a, b) { return RANK[b.level] - RANK[a.level]; }).forEach(function (x) {
+          h += '<div class="issue ' + x.level + '">' + esc(x.message) + '</div>';
+        });
+        h += '</div>';
+      }
+    }
+    h += '<div class="modal-actions"><button type="button" data-act="mclose">閉じる</button></div></div>';
+    var m = $('modal'), keep = m.hidden ? 0 : m.scrollTop;
+    openModal(h);
+    m.scrollTop = keep;
+  }
+  function dvMove(staffId, dir) {
+    var date = S.dayView, s = getShift(staffId, date); if (!s || !canEdit()) return;
+    var bs = R.breakSlots(s, S.store, S.settings); if (!bs.len || !bs.slots.length) return;
+    var cur = s.brk ? s.brk.start : bs.slots[0], next = null;
+    bs.slots.forEach(function (t) {
+      if (dir < 0 && t < cur && (next === null || t > next)) next = t;
+      if (dir > 0 && t > cur && (next === null || t < next)) next = t;
+    });
+    if (next !== null) setBreak(staffId, date, next);
+  }
+  function dvDragStart(e) {
+    var el = e.target.closest ? e.target.closest('.dv-brk.can') : null;
+    if (!el || !S.dayView || !canEdit()) return;
+    var s = getShift(el.dataset.s, S.dayView); if (!s || !s.brk) return;
+    var track = el.parentNode, bs = R.breakSlots(s, S.store, S.settings); if (!bs.slots.length) return;
+    dayDrag = { el: el, staffId: s.staffId, x0: e.clientX, orig: s.brk.start, cur: s.brk.start, slots: bs.slots, len: bs.len,
+      from: +track.dataset.from, span: +track.dataset.to - +track.dataset.from, width: track.getBoundingClientRect().width };
+    try { el.setPointerCapture(e.pointerId); } catch (err) { /* 古いブラウザ */ }
+    el.classList.add('drag');
+    e.preventDefault();
+  }
+  function dvDragMove(e) {
+    var d = dayDrag; if (!d || !d.width) return;
+    var want = d.orig + (e.clientX - d.x0) / d.width * d.span, best = d.slots[0];
+    d.slots.forEach(function (t) { if (Math.abs(t - want) < Math.abs(best - want)) best = t; });
+    if (best === d.cur) return;
+    d.cur = best;
+    d.el.style.left = ((best - d.from) / d.span * 100).toFixed(3) + '%';
+    var tx = d.el.closest('.dv-row').querySelector('.dv-brktext');
+    if (tx) tx.textContent = '休 ' + fmt(best) + '-' + fmt(best + d.len) + '（離すと決まります）';
+  }
+  function dvDragEnd(cancel) {
+    var d = dayDrag; if (!d) return;
+    dayDrag = null;
+    if (!cancel && d.cur !== d.orig) setBreak(d.staffId, S.dayView, d.cur);   // 図・表・チェックはここで全部描き直す
+    else renderDayView();
+  }
+
+  function openRulesDialog() {
+    var st = S.settings || R.DEFAULT_SETTINGS, list = R.ruleList(st);
+    var h = '<div class="modal-box wide rules"><h2>シフトのルール</h2>' +
+      '<p class="note">数字はスプレッドシートの設定タブから読んでいます。1週間は日曜〜土曜で数えます。</p>';
+    GROUPS.forEach(function (g) {
+      var items = list.filter(function (x) { return x.level === g.level; });
+      if (!items.length) return;
+      h += '<div class="group-' + g.level + '"><h3>' + esc(g.title) + '</h3>';
+      items.forEach(function (x) { h += '<div class="issue ' + x.level + '">' + esc(x.text) + '</div>'; });
+      h += '</div>';
+    });
+    var bt = st.types.filter(function (ty) { return ty.breakMin; }).map(function (ty) { return ty.label; });
+    h += '<h3>休憩の決まり</h3><ul class="rule-ul">' +
+      '<li>長さ：働く時間が6時間を超えたら45分、8時間を超えたら60分（6時間ちょうどはいりません）' + (bt.length ? '。' + esc(bt.join('・')) + 'は60分' : '') + '</li>' +
+      '<li>置けない時間：出勤してすぐと、退勤の前の' + st.breakEdgeMin + '分</li>' +
+      (st.breakWindow ? '<li>取りたい時間：' + fmt(st.breakWindow[0]) + '〜' + fmt(st.breakWindow[1]) + '（2人いる時間）</li>' : '') +
+      '<li>自動で置くときは、この時間の中で、ほかに人がいて、ほかの人の休憩と重ならない所を選びます。動かすのは' + (st.breakStepMin || 15) + '分刻みです</li>' +
+      '<li>シフトに入れた休憩は、その日の休憩として給与の計算に使います</li></ul>';
+    h += '<h3>型（' + esc(STORE_NAME[S.store]) + '）</h3><ul class="rule-ul">';
+    st.types.forEach(function (ty) {
+      var we = ty.weekendStores && ty.weekendStores.indexOf(S.store) >= 0;
+      h += '<li>' + esc(ty.label) + '：' + fmt(ty.start) + '〜' + fmt(ty.end) +
+        (we ? '（土日は ' + fmt(ty.weekendStart) + '〜' + fmt(ty.weekendEnd) + '）' : '') +
+        (ty.breakMin ? '・休憩' + ty.breakMin + '分' : '') + (ty.maxPerWeek ? '・1週間に' + ty.maxPerWeek + '回まで' : '') + '</li>';
+    });
+    h += '</ul>';
+    var o = st.open && st.open[S.store];
+    if (o) h += '<h3>営業時間（' + esc(STORE_NAME[S.store]) + '）</h3><ul class="rule-ul"><li>平日 ' + fmt(o.weekday[0]) + '〜' + fmt(o.weekday[1]) +
+      '・土日 ' + fmt(o.weekend[0]) + '〜' + fmt(o.weekend[1]) + '（人がいない時間の印に使います）</li></ul>';
+    h += '<div class="modal-actions"><button type="button" data-act="mclose">閉じる</button></div></div>';
+    openModal(h);
+  }
+
   function navigate(fn) {
     closeEditor(false);
     flushSave().then(function (ok) {
@@ -800,12 +997,15 @@
     $('btnCopy').addEventListener('click', doCopy);
     $('btnHope').addEventListener('click', openHopeDialog);
     $('btnStaff').addEventListener('click', openStaffDialog);
+    $('btnRules').addEventListener('click', function () { closeEditor(false); openRulesDialog(); });
     $('saveStatus').addEventListener('click', function () { if (S.saveState === 'error') flushSave(); });
     $('banner').addEventListener('click', function (e) { if (e.target.closest('button[data-act="reload"]')) load(); });
     $('panelToggle').addEventListener('click', function () { S.panelOpen = !S.panelOpen; renderPanel(); });
 
     var wrap = $('gridWrap');
     wrap.addEventListener('click', function (e) {
+      var th = e.target.closest('th.dayh');
+      if (th && th.dataset.date && !S.loading && !S.loadError) { openDayView(th.dataset.date); return; }
       var td = e.target.closest('td.cell'); if (!td) return;
       selectCell(td);
       if (S.view === 'draft') openEditor(td.dataset.s, td.dataset.d);
@@ -855,12 +1055,24 @@
       if (a === 'mclose') closeModal();
       else if (a === 'hpHope') runImport('hope');
       else if (a === 'hpDraft') runImport('draft');
+      else if (a === 'dvDay') { var di = S.dates.indexOf(S.dayView) + (+b.dataset.dir); if (di >= 0 && di < S.dates.length) { S.dayView = S.dates[di]; renderDayView(); $('modal').scrollTop = 0; } }
+      else if (a === 'dvMove') dvMove(b.dataset.s, +b.dataset.dir);
+      else if (a === 'dvAuto') { if (canEdit()) resetBreak(b.dataset.s, S.dayView); }
+      else if (a === 'dvHope') {
+        var hv = S.hopeIdx[b.dataset.s + '|' + S.dayView];
+        if (canEdit() && hv && typeof hv.start === 'number') setTimes(b.dataset.s, S.dayView, hv.start, hv.end);
+      }
       else if (a === 'stAdd') {
         var p = { id: '', name: '', sheetName: '', store: S.store, kind: 'part', allowOvertime: false, order: 99, active: true };
         var tb = $('staffBody'); tb.insertAdjacentHTML('beforeend', staffRowHtml(p, tb.children.length));
         var last = tb.lastElementChild.querySelector('input'); if (last) last.focus();
       } else if (a === 'stSave') saveStaff();
     });
+
+    md.addEventListener('pointerdown', dvDragStart);
+    md.addEventListener('pointermove', dvDragMove);
+    md.addEventListener('pointerup', function () { dvDragEnd(false); });
+    md.addEventListener('pointercancel', function () { dvDragEnd(true); });
 
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
