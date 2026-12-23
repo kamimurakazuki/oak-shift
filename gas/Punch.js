@@ -355,8 +355,10 @@ function writeNippoDay_(store, day, people, route, force, onlyIds) {
     SpreadsheetApp.flush();   // 書けなかったことが後で分かる場合があるので、ここで確かめる
   } catch (e) {
     try { if (log.length) appendRows_(TAB.nippoLog, log); } catch (ignore) {}
-    throw new AppError('日報の ' + (plan.writes[log.length] ? plan.writes[log.length].row + '行目' : '') + 'に書けませんでした（保護されている・入力の決まりに合わないなど）。' +
-      (log.length ? log.length + '件は書きました。' : '') + '打刻は残っています。', 'nippo');
+    // setValue の途中で止まったら、その行が分かる。最後の確かめ（flush）で止まったら、どこまで書けたかは分からない
+    var stop = plan.writes[log.length];
+    throw new AppError('日報' + (stop ? 'の ' + stop.row + '行目' : '') + 'に書けませんでした（保護されている・入力の決まりに合わないなど）。' +
+      (stop ? (log.length ? log.length + '件は書きました。' : '') : '一部は書けていないことがあります。') + '打刻は残っています。', 'nippo');
   }
   if (log.length) appendRows_(TAB.nippoLog, log);
   var names = {};
