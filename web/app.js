@@ -293,13 +293,15 @@
       var sm = R.summarize(p, shifts, S.period, st);
       var rl = rowLv[p.id] ? ' ' + LV_CLASS[rowLv[p.id]] : '';
       var over1 = p.kind !== 'monthly' && !!st.partHalfMin && sm.periodMin > st.partHalfMin;
-      var over2 = p.kind === 'monthly' ? !!(st.monthly && st.monthly.maxMonthMin) && sm.monthMin > st.monthly.maxMonthMin : !!st.partMonthMin && sm.monthMin > st.partMonthMin;
+      var mc = p.kind === 'monthly' ? R.monthlyContract(p, st) : null;   // 人ごとの契約があればそれ（無ければ共通の契約）
+      var over2 = p.kind === 'monthly' ? !!(mc && mc.maxMonthMin) && sm.monthMin > mc.maxMonthMin : !!st.partMonthMin && sm.monthMin > st.partMonthMin;
       h += '<tr data-staff="' + esc(p.id) + '"><td class="c-name' + rl + '" data-staff="' + esc(p.id) + '"><div class="name">' + esc(p.name) +
         (p.kind === 'monthly' ? '<span class="badge">月給</span>' : '') + '</div>';
-      if (p.kind === 'monthly' && sm.premium && st.monthly) {
-        var overP = sm.premium.premiumYen > st.monthly.fixedPremiumYen;
-        h += '<div class="sumline' + (over2 ? ' over' : '') + '">月 ' + hoursText(sm.monthMin) + '時間／' + (st.monthly.maxMonthMin / 60) + '時間</div>' +
-          '<div class="sumline' + (overP ? ' over' : '') + '">割増 ' + sm.premium.premiumYen.toLocaleString('ja-JP') + '円／' + st.monthly.fixedPremiumYen.toLocaleString('ja-JP') + '円</div>';
+      if (mc && mc.maxMonthMin) h += '<div class="sumline' + (over2 ? ' over' : '') + '">月 ' + hoursText(sm.monthMin) + '時間／' + (mc.maxMonthMin / 60) + '時間</div>';
+      // 割増の金額は、契約に金額を入れた人だけ（時間だけの契約の人は出さない）
+      if (mc && sm.premium) {
+        var overP = sm.premium.premiumYen > mc.fixedPremiumYen;
+        h += '<div class="sumline' + (overP ? ' over' : '') + '">割増 ' + sm.premium.premiumYen.toLocaleString('ja-JP') + '円／' + mc.fixedPremiumYen.toLocaleString('ja-JP') + '円</div>';
       }
       h += '</td><td class="c-h1' + rl + '"><span class="hours' + (over1 ? ' over' : '') + '">' + hoursText(sm.periodMin) + '</span></td>' +
         '<td class="c-h2' + rl + '"><span class="hours' + (over2 ? ' over' : '') + '">' + hoursText(sm.monthMin) + '</span></td>';

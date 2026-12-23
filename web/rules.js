@@ -26,6 +26,8 @@
     nightStartMin: 22 * 60,     // 深夜 22時〜翌5時
     nightEndMin: 29 * 60,
     monthly: null,              // 月給の人の契約 { baseYen, baseHours, fixedPremiumYen, maxMonthMin }。設定タブで決める
+    monthlyStaff: null,         // 人ごとの月給の契約 { 'スタッフID': { maxMonthMin, ... } }。ここにある人は monthly の代わりにこれを使う。
+                                // 金額（baseYen・baseHours・fixedPremiumYen）を入れない人は、1か月の時間だけを見る（割増の金額は出さない）
     types: [
       { key: 'early', label: '早番', start: 870, end: 1380, maxPerWeek: 3, breakMin: 60,
         weekendStart: 810, weekendEnd: 1350, weekendStores: ['ikebukuro'] },
@@ -209,9 +211,11 @@
       if (ty.maxPerWeek) add('block', 'type-' + ty.key, ty.label + 'は1週間に' + ty.maxPerWeek + '回まで');
     });
     add('block', 'partMonth', '先月 ' + dur(st.partMonthMin) + ' を超えたアルバイトが、今月も超える');
-    var c = st.monthly;
-    add('block', 'monthHours', '月給の人が1か月 ' + (c && c.maxMonthMin ? fmtDur(c.maxMonthMin) : unset) + ' を超える');
-    add('block', 'premium', '月給の人の深夜・残業の割増が、固定の割増 ' + (c && c.fixedPremiumYen ? yen(c.fixedPremiumYen) : unset) + ' を超える');
+    var c = st.monthly, per = isObj(st.monthlyStaff) && Object.keys(st.monthlyStaff).length > 0;
+    add('block', 'monthHours', '月給の人が1か月 ' + (c && c.maxMonthMin ? fmtDur(c.maxMonthMin) : unset) + ' を超える' +
+      (per ? '（人ごとに契約を決めた人は、その人の上限）' : ''));
+    add('block', 'premium', '月給の人の深夜・残業の割増が、固定の割増 ' + (c && c.fixedPremiumYen ? yen(c.fixedPremiumYen) : unset) + ' を超える' +
+      (per ? '（人ごとの契約で金額を決めていない人は見ない）' : ''));
     add('reason', 'partWeek', 'アルバイトが1週間 ' + dur(st.partWeekMin) + ' を超える');
     add('reason', 'partHalf', 'アルバイトが半月 ' + dur(st.partHalfMin) + ' を超える');
     add('reason', 'partMonth', 'アルバイトが1か月 ' + dur(st.partMonthMin) + ' を超える（翌月は必ず以内に戻す）');
@@ -240,10 +244,23 @@
   /* ---------- 集計 ---------- */
   function groupBy(arr, keyFn) { var m = {}; arr.forEach(function (x) { var k = keyFn(x); (m[k] = m[k] || []).push(x); }); return m; }
 
-  // 月給の人の割増（円）。月の全シフトで計算する
-  function monthlyPremium(shifts, st) {
+  function isObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
+  // その人の月給の契約。人ごとの契約（monthlyStaff）があればそれ、なければ共通の monthly
+  function monthlyContract(staff, st) {
     st = st || DEFAULT_SETTINGS;
-    var c = st.monthly, hourly = c.baseYen / c.baseHours;
+    var own = staff && isObj(st.monthlyStaff) ? st.monthlyStaff[staff.id] : null;
+    if (isObj(own)) return own;
+    return isObj(st.monthly) ? st.monthly : null;
+  }
+  // 割増を金額で見る契約か（基本給・基準の時間・固定の割増がそろっている）
+  function hasYenTerms(c) { return !!(c && c.baseYen > 0 && c.baseHours > 0 && c.fixedPremiumYen > 0); }
+  // 確定の前に見られる契約か（金額がそろっている、または1か月の上限の時間がある）
+  function contractReady(c) { return hasYenTerms(c) || !!(c && c.maxMonthMin > 0); }
+
+  // 月給の人の割増（円）。月の全シフトで計算する。contract を渡さないときは共通の monthly
+  function monthlyPremium(shifts, st, contract) {
+    st = st || DEFAULT_SETTINGS;
+    var c = contract || st.monthly, hourly = c.baseYen / c.baseHours;
     var net = 0, night = 0, overDay = 0, weekMap = {}, holiday = 0;
     var byWeek = groupBy(shifts, function (s) { return weekStartOf(s.date, st.weekStartDow); });
     shifts.forEach(function (s) {
@@ -280,7 +297,10 @@
       periodMin: sum(inPeriod), monthMin: sum(inMonth), days: inPeriod.length,
       nightMin: inPeriod.reduce(function (t, s) { return t + nightMin(s, st); }, 0)
     };
-    if (staff.kind === 'monthly' && st.monthly) out.premium = monthlyPremium(inMonth, st);
+    if (staff.kind === 'monthly') {
+      var mc = monthlyContract(staff, st);
+      if (hasYenTerms(mc)) out.premium = monthlyPremium(inMonth, st, mc);
+    }
     return out;
   }
 
@@ -312,11 +332,11 @@
 
     // 上限や契約が設定タブに入っていないと、その確認ができないので確定させない
     var hasPart = storeStaff.some(function (p) { return p.kind !== 'monthly'; });
-    var hasMonthly = storeStaff.some(function (p) { return p.kind === 'monthly'; });
+    var notReady = storeStaff.filter(function (p) { return p.kind === 'monthly' && !contractReady(monthlyContract(p, st)); });
     if (hasPart && !(st.partWeekMin > 0 && st.partHalfMin > 0 && st.partMonthMin > 0))
       add('block', 'settings', '', 'part', '設定が未入力です：アルバイトの週・半月・月の上限（設定タブの「設定の上書き」）');
-    if (hasMonthly && !(st.monthly && st.monthly.fixedPremiumYen > 0 && st.monthly.baseYen > 0 && st.monthly.baseHours > 0))
-      add('block', 'settings', '', 'monthly', '設定が未入力です：月給の人の契約（設定タブの「設定の上書き」）');
+    if (notReady.length)
+      add('block', 'settings', '', 'monthly', '設定が未入力です：月給の人の契約（' + notReady.map(function (p) { return p.name; }).join('、') + '。設定タブの「設定の上書き」）');
 
     // 1日ごと
     mine.filter(function (s) { return inPeriod(s.date); }).forEach(function (s) {
@@ -373,12 +393,14 @@
       var prev = ps.filter(function (s) { return monthKey(s.date) === prevYm; }).reduce(function (t, s) { return t + netMin(s); }, 0);
       var prevKnown = input.prevMonthMin && input.prevMonthMin[p.id] !== undefined ? input.prevMonthMin[p.id] : prev;
       if (p.kind === 'monthly') {
-        var c = st.monthly;
+        var c = monthlyContract(p, st);
         if (!c) return;
         if (c.maxMonthMin && month > c.maxMonthMin) add('block', 'monthHours', p.id, ym, p.name + '：' + ym.replace('-', '年') + '月が ' + fmtDur(month) + '（月' + fmtDur(c.maxMonthMin) + 'まで）');
-        var pr = monthlyPremium(monthShifts, st);
-        if (pr.premiumYen > c.fixedPremiumYen) add('block', 'premium', p.id, ym,
-          p.name + '：残業・深夜の割増が ' + yen(pr.premiumYen) + 'で、固定割増手当 ' + yen(c.fixedPremiumYen) + 'を ' + yen(pr.extraYen) + '超えます（月給に収まりません）');
+        if (hasYenTerms(c)) {
+          var pr = monthlyPremium(monthShifts, st, c);
+          if (pr.premiumYen > c.fixedPremiumYen) add('block', 'premium', p.id, ym,
+            p.name + '：残業・深夜の割増が ' + yen(pr.premiumYen) + 'で、固定割増手当 ' + yen(c.fixedPremiumYen) + 'を ' + yen(pr.extraYen) + '超えます（月給に収まりません）');
+        }
         return;
       }
       if (st.partHalfMin && half > st.partHalfMin) add('reason', 'partHalf', p.id, period, p.name + '：この半月が ' + fmtDur(half) + '（半月' + fmtDur(st.partHalfMin) + 'まで）');
@@ -425,7 +447,8 @@
     parseTime: parseTime, parseRange: parseRange, fmtTime: fmtTime, fmtDur: fmtDur, hoursToMin: hoursToMin, minToHours: minToHours,
     requiredBreakMin: requiredBreakMin, breakFor: breakFor, netMin: netMin, nightMin: nightMin, placeBreaks: placeBreaks,
     breakSlots: breakSlots, openHours: openHours, dayCount: dayCount, onDuty: onDuty, ruleList: ruleList,
-    classify: classify, typeTimes: typeTimes, monthlyPremium: monthlyPremium, summarize: summarize, check: check,
+    classify: classify, typeTimes: typeTimes, monthlyPremium: monthlyPremium, monthlyContract: monthlyContract, hasYenTerms: hasYenTerms,
+    summarize: summarize, check: check,
     periodDates: periodDates, periodOf: periodOf, weekStartOf: weekStartOf, addDays: addDays, dow: dow,
     monthKey: monthKey, prevMonth: prevMonth, isWeekend: isWeekend, md: md, yen: yen
   };

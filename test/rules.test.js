@@ -304,4 +304,52 @@ t('ルール一覧の数字は設定から。未入力なら「未設定」', fu
   assert.ok(R.ruleList(ST).every(function (x) { return ['block', 'reason', 'warn'].indexOf(x.level) >= 0; }));
 });
 
+/* ---------- 人ごとの月給の契約（時間だけ） ---------- */
+
+t('人ごとの契約：時間だけの人は割増の金額を見ず、1か月の上限だけで止める', function () {
+  var staff = STAFF.concat([{ id: 'k', name: '時間だけさん', store: 'ikebukuro', kind: 'monthly', allowOvertime: true }]);
+  var st = Object.assign({}, ST, { monthlyStaff: { k: { maxMonthMin: 40 * 60 } } });
+  assert.strictEqual(R.monthlyContract(staff[2], st).maxMonthMin, 40 * 60, '人ごとの契約を使う');
+  assert.strictEqual(R.monthlyContract(staff[0], st), st.monthly, '契約の無い人は共通の契約');
+  assert.strictEqual(R.hasYenTerms(R.monthlyContract(staff[2], st)), false);
+  // 日〜土の7日、19:00-29:00（休憩60分）＝実働63時間・深夜は多い（共通の契約なら割増が固定を超える量）
+  var days = ['01-03', '01-04', '01-05', '01-06', '01-07', '01-08', '01-09'];
+  var ks = days.map(function (d) { return sh('k', '2027-' + d, 19, 29, 20); });
+  var ms = days.map(function (d) { return sh('m', '2027-' + d, 19, 29, 20); });
+  var r = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: staff, shifts: ks.concat(ms), settings: st });
+  var kIssues = r.issues.filter(function (x) { return x.staffId === 'k'; }).map(function (x) { return x.rule; });
+  var mIssues = r.issues.filter(function (x) { return x.staffId === 'm'; }).map(function (x) { return x.rule; });
+  assert.ok(kIssues.indexOf('premium') < 0, '時間だけの人は割増を見ない');
+  assert.ok(kIssues.indexOf('monthHours') >= 0, '63時間は上限40時間を超える');
+  assert.ok(mIssues.indexOf('premium') >= 0, '共通の契約の人は今までどおり割増を見る');
+  assert.ok(mIssues.indexOf('monthHours') < 0, '共通の契約の上限（170時間）には届かない');
+  assert.ok(!r.issues.some(function (x) { return x.rule === 'settings'; }), '契約はそろっている');
+  var sm = R.summarize(staff[2], ks, '2027-01-1', st);
+  assert.strictEqual(sm.premium, undefined, '時間だけの人は割増の金額を出さない');
+  assert.ok(R.summarize(staff[0], ms, '2027-01-1', st).premium, '共通の契約の人は割増の金額を出す');
+  var msg = r.issues.filter(function (x) { return x.staffId === 'k' && x.rule === 'monthHours'; })[0].message;
+  assert.ok(msg.indexOf('月40時間まで') >= 0, msg);
+});
+
+t('人ごとの契約：上限も金額も無い人がいると確定できず、名前を出す', function () {
+  var staff = [{ id: 'k', name: '時間だけさん', store: 'ikebukuro', kind: 'monthly' }];
+  var base = Object.assign({}, ST, { monthly: null });
+  var r1 = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: staff, shifts: [], settings: Object.assign({}, base, { monthlyStaff: { k: { maxMonthMin: 180 * 60 } } }) });
+  assert.ok(!r1.issues.some(function (x) { return x.rule === 'settings'; }), '時間の上限だけで確定できる');
+  var r2 = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: staff, shifts: [], settings: Object.assign({}, base, { monthlyStaff: { k: {} } }) });
+  var s2 = r2.issues.filter(function (x) { return x.rule === 'settings'; });
+  assert.strictEqual(s2.length, 1);
+  assert.ok(s2[0].message.indexOf('時間だけさん') >= 0, s2[0].message);
+  var r3 = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: staff, shifts: [], settings: base });
+  assert.ok(r3.issues.some(function (x) { return x.rule === 'settings'; }), '人ごとの契約も共通の契約も無い');
+});
+
+t('ルール一覧：人ごとの契約があると、そのことを書く', function () {
+  var txt = R.ruleList(Object.assign({}, ST, { monthlyStaff: { k: { maxMonthMin: 180 * 60 } } }))
+    .filter(function (x) { return x.key === 'monthHours' || x.key === 'premium'; }).map(function (x) { return x.text; }).join('\n');
+  assert.ok(txt.indexOf('人ごと') >= 0, txt);
+  var plain = R.ruleList(ST).filter(function (x) { return x.key === 'monthHours'; })[0].text;
+  assert.ok(plain.indexOf('人ごと') < 0, '人ごとの契約が無いときは今までどおり');
+});
+
 console.log('\n' + passed + ' 件 OK');
