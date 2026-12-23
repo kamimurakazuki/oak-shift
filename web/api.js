@@ -65,7 +65,7 @@
   /* ---------- 本番：Apps Script ---------- */
   function RemoteApi(url, key) { this.url = url; this.key = key; }
   RemoteApi.prototype._call = function (action, params) {
-    var body = Object.assign({ k: this.key, action: action }, params || {});
+    var body = Object.assign(this.key === undefined ? {} : { k: this.key }, { action: action }, params || {});
     return fetch(this.url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -81,8 +81,18 @@
       return res;
     });
   };
-  ['load', 'save', 'confirm', 'hopeTabs', 'importTab', 'staffSave'].forEach(function (a) {
+  ['load', 'save', 'confirm', 'hopeTabs', 'importTab', 'staffSave', 'punchList', 'punchFix', 'punchClose', 'punchNippo'].forEach(function (a) {
     RemoteApi.prototype[a] = function (params) { return this._call(a, params); };
+  });
+
+  /* ---------- 店の打刻の端末：打刻の鍵（pk）で呼ぶ ---------- */
+  function PunchApi(url, store, key) { this.url = url; this.store = store; this.key = key; }
+  PunchApi.prototype._call = function (action, params) {
+    var body = Object.assign({ pk: this.key, store: this.store, action: action }, params || {});
+    return RemoteApi.prototype._call.call({ url: this.url, key: undefined }, action, body);
+  };
+  ['pView', 'pPunch', 'pCancel', 'pMemo', 'pClose'].forEach(function (a) {
+    PunchApi.prototype[a] = function (params) { return this._call(a, params); };
   });
 
   /* ---------- 試用：localStorage ---------- */
@@ -280,6 +290,27 @@
     });
   };
 
+  // 打刻は試用版では使えない（一覧は確定シフトの予定だけを出す）
+  LocalApi.prototype.punchList = function (p) {
+    var db = this._read(), ids = this._storeIds(db, p.store);
+    var today = todayJst(this.now);
+    var finals = (db.finals && db.finals[p.store + '|' + p.period]) || [];
+    var days = this.R.periodDates(p.period).filter(function (d) { return d <= today; }).map(function (day) {
+      var people = finals.filter(function (s) { return s.date === day && ids[s.staffId]; }).map(function (s) {
+        var who = db.staff.filter(function (x) { return x.id === s.staffId; })[0] || { name: s.staffId };
+        return { staffId: s.staffId, name: who.name, plan: { start: s.start, end: s.end, brk: s.brk || null }, in: null, out: null, closeout: null,
+          attend: null, fix: null, memos: [], act: { state: 'pending', start: null, end: null, src: {}, flags: ['試用版では打刻できません'] } };
+      });
+      return { day: day, confirmed: finals.length > 0, close: null, people: people };
+    });
+    return Promise.resolve(clone({ today: today, days: days }));
+  };
+  ['punchFix', 'punchClose', 'punchNippo'].forEach(function (a) {
+    LocalApi.prototype[a] = function () {
+      var e = new Error('試用版では打刻の直しや締めはできません。'); e.code = 'bad'; return Promise.reject(e);
+    };
+  });
+
   LocalApi.prototype.staffSave = function (p) {
     var self = this;
     return Promise.resolve().then(function () {
@@ -300,5 +331,5 @@
     });
   };
 
-  return { RemoteApi: RemoteApi, LocalApi: LocalApi, mergeSettings: mergeSettings, todayJst: todayJst, defaultPeriod: defaultPeriod, DB_KEY: DB_KEY };
+  return { RemoteApi: RemoteApi, PunchApi: PunchApi, LocalApi: LocalApi, mergeSettings: mergeSettings, todayJst: todayJst, defaultPeriod: defaultPeriod, DB_KEY: DB_KEY };
 });

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="打刻">
+<meta name="theme-color" content="#1f2933">
+<title>打刻</title>
+<link rel="stylesheet" href="punch.css?v=2026122405">
+</head>
+<body>
+<div id="message" class="message" hidden></div>
+<div id="app" hidden>
+  <header class="top">
+    <div class="top-left">
+      <div id="storeName" class="store"></div>
+      <div id="dayLabel" class="day"></div>
+    </div>
+    <div class="top-right">
+      <div id="clock" class="clock" aria-label="今の時刻"></div>
+      <button type="button" id="btnReload" class="ghost" aria-label="読み込み直す">↻</button>
+    </div>
+  </header>
+  <div id="banners"></div>
+  <main>
+    <h2 class="sec">今日の予定</h2>
+    <p class="hint">自分の名前の「出勤」「退勤」を押してください。休憩は押さなくて大丈夫です（予定の休憩のとおりになります）。</p>
+    <div id="today" class="cards"></div>
+    <button type="button" id="btnOther" class="wide secondary">予定にない人が出勤する</button>
+    <details id="tomorrowBox" class="tomorrow">
+      <summary>明日の予定</summary>
+      <div id="tomorrow"></div>
+    </details>
+    <div class="close-area">
+      <button type="button" id="btnClose" class="close-btn">締める（日報に入れる）</button>
+      <p class="hint">お店を閉めるとき、最後の人が押します。まだ退勤を押していない人は、予定の終わりの時刻で退勤になります。</p>
+    </div>
+  </main>
+</div>
+<div id="sheet" class="sheet" hidden role="dialog" aria-modal="true"></div>
+<div id="toast" class="toast" hidden role="status"></div>
+<script src="config.js?v=2026122405"></script>
+<script src="punch-rules.js?v=2026122405"></script>
+<script src="api.js?v=2026122405"></script>
+<script src="punch.js?v=2026122405"></script>
+</body>
+</html>

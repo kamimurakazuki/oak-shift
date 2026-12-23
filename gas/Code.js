@@ -3,9 +3,11 @@
  * すべて POST（本文は text/plain の JSON）。返事は JSON。
  * 共通：本文に k（鍵）と action。{ ok: true, ... } か { ok: false, error: '日本語', code }。
  * code: auth / conflict / blocked / bad
+ * 店の打刻の端末は k の代わりに pk（店ごとの打刻の鍵）と store を送る（Punch.js）。
  *
  * 注意：Apps Script では gas/ の全ファイルが同じ場所に読み込まれる。
  * ファイルをまたぐ名前（関数・var）はぶつからないようにし、OakRules は関数の中でだけ参照する。
+ * 版：2026-12-24（打刻と日報）
  */
 
 var APP_KEY_PROP = 'APP_KEY';
@@ -52,6 +54,9 @@ function handleRequest_(e) {
   }
   if (!req || typeof req !== 'object' || Array.isArray(req)) throw new AppError('リクエストの形が正しくありません。', 'bad');
 
+  // 店の打刻の端末は「打刻の鍵」（pk）で来る。できることは Punch.js の p で始まる操作だけ
+  if (Object.prototype.hasOwnProperty.call(req, 'pk')) return handlePunchRequest_(req);
+
   // 鍵の確認が先。通らなければ何も読み書きしない
   var key = getAppKey_();
   if (!key) throw new AppError('鍵がまだ設定されていません。管理者に連絡してください。', 'auth');
@@ -66,6 +71,10 @@ function handleRequest_(e) {
     case 'hopeTabs': body = actionHopeTabs_(req); break;
     case 'importTab': body = actionImportTab_(req); break;
     case 'staffSave': body = actionStaffSave_(req); break;
+    case 'punchList': body = actionPunchList_(req); break;
+    case 'punchFix': body = actionPunchFix_(req); break;
+    case 'punchClose': body = actionPunchCloseAdmin_(req); break;
+    case 'punchNippo': body = actionPunchNippo_(req); break;
     default: throw new AppError('知らない操作です。', 'bad');
   }
   var res = { ok: true };

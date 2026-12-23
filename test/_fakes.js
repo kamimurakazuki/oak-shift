@@ -42,6 +42,8 @@ Range.prototype.getValues = function () {
   return out;
 };
 Range.prototype.getDisplayValues = function () {
+  var sh = this.sh, r0 = this.r, c0 = this.c;
+  if (sh.displayFn) return this.getValues().map(function (row, i) { return row.map(function (v, j) { return sh.displayFn(v, r0 + i, c0 + j); }); });
   return this.getValues().map(function (row) {
     return row.map(function (v) {
       if (Object.prototype.toString.call(v) === '[object Date]') return v.getFullYear() + '/' + pad(v.getMonth() + 1) + '/' + pad(v.getDate());
@@ -66,6 +68,9 @@ Range.prototype.setValues = function (vals) {
   return this;
 };
 Range.prototype.setValue = function (v) { return this.setValues([[v]]); };
+Range.prototype.getDisplayValue = function () { return this.getDisplayValues()[0][0]; };
+// 入力の決まり（sh.dvFn(row, col) が返す。無ければ null）
+Range.prototype.getDataValidation = function () { return this.sh.dvFn ? this.sh.dvFn(this.r, this.c) : null; };
 Range.prototype.getValue = function () { return this.getValues()[0][0]; };
 Range.prototype.setNumberFormat = function (f) {
   this._check();

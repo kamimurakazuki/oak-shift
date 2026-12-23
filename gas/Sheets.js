@@ -4,7 +4,7 @@
  * 読むときは必ず型をそろえる（String / Number / 真偽）。
  */
 
-var TAB = { settings: '設定', staff: 'スタッフ', shift: 'シフト', period: '期間', hope: '希望', log: '履歴' };
+var TAB = { settings: '設定', staff: 'スタッフ', shift: 'シフト', period: '期間', hope: '希望', log: '履歴', punch: '打刻', nippoLog: '日報の書き込み' };
 
 // text：文字列にする列（1 始まり）
 var SCHEMA = {
@@ -13,10 +13,22 @@ var SCHEMA = {
   'シフト': { headers: ['層', '店舗', '期間', '日付', 'staffId', '開始', '終了', '休憩開始', '休憩分', '休憩を手で動かした', 'メモ'], text: [1, 2, 3, 4, 5, 11] },
   '期間': { headers: ['店舗', '期間', '状態', 'rev', '確定日時', '理由JSON', '希望タブ'], text: [1, 2, 3, 5, 6, 7] },
   '希望': { headers: ['店舗', '期間', 'staffId', '日付', '値JSON'], text: [1, 2, 3, 4, 5] },
-  '履歴': { headers: ['日時', '操作', '店舗', '期間', '内容'], text: [1, 2, 3, 4, 5] }
+  '履歴': { headers: ['日時', '操作', '店舗', '期間', '内容'], text: [1, 2, 3, 4, 5] },
+  // 打刻：足すだけ（消さない・書き換えない）。取り消し・直しも新しい行
+  '打刻': { headers: ['記録ID', '記録日時', '店舗', '営業日', 'staffId', '種類', '時刻', '終わり', '方法', '経路', '入力者', '内容', '参照'], text: [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13] },
+  // 日報に書いた値の控え（次に書くとき、手で直された所を上書きしないために見る）
+  '日報の書き込み': { headers: ['日時', '店舗', '営業日', 'staffId', '行', '列', '書いた値', '前の値', '経路'], text: [1, 2, 3, 4, 6, 7, 8, 9] }
 };
 
-var SETTING_ROWS_ = [['鍵', ''], ['池袋のシフト表', ''], ['三宮のシフト表', ''], ['設定の上書き', '']];
+var SETTING_ROWS_ = [['鍵', ''], ['池袋のシフト表', ''], ['三宮のシフト表', ''], ['設定の上書き', ''], ['池袋の日報', ''], ['三宮の日報', '']];
+
+// 設定タブに無い行だけを下に足す（今ある行の場所と中身は変えない）
+function ensureSettingRows_() {
+  var sh = ensureSheet_(TAB.settings);
+  var add = SETTING_ROWS_.filter(function (r) { return !findSettingRow_(sh, r[0]); });
+  if (add.length) writeBlock_(sh, TAB.settings, Math.max(sh.getLastRow(), 1) + 1, add);
+  return add.length;
+}
 
 /* ---------- タブの読み書き ---------- */
 

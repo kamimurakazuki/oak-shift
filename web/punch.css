@@ -1,0 +1,112 @@
+/* OAK 打刻（店に置く端末）。指で押しやすい大きさにする */
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", "Yu Gothic", sans-serif;
+  background: #f4f5f7; color: #1f2933; font-size: 16px; line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+}
+button { font: inherit; cursor: pointer; border-radius: 10px; border: 1px solid #c8ced6; background: #fff; color: #1f2933; padding: 10px 14px; }
+button:disabled { opacity: .5; cursor: default; }
+[hidden] { display: none !important; }
+
+.message { max-width: 520px; margin: 18vh auto 0; padding: 24px; background: #fff; border-radius: 12px; font-size: 18px; }
+
+.top {
+  position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; align-items: center;
+  padding: calc(10px + env(safe-area-inset-top)) 16px 10px; background: #1f2933; color: #fff;
+}
+.store { font-weight: 700; font-size: 18px; }
+.day { font-size: 14px; opacity: .85; }
+.top-right { display: flex; align-items: center; gap: 10px; }
+.clock { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .5px; }
+.ghost { background: transparent; color: #fff; border-color: rgba(255, 255, 255, .4); padding: 6px 12px; font-size: 18px; }
+
+main { max-width: 760px; margin: 0 auto; padding: 12px 12px 40px; }
+.sec { font-size: 17px; margin: 14px 4px 4px; }
+.hint { color: #52606d; font-size: 14px; margin: 4px 4px 10px; }
+.err { color: #b42318; }
+.warn { color: #b54708; }
+.gray { color: #7b8794; }
+
+.banner { margin: 10px 12px 0; padding: 10px 14px; border-radius: 10px; font-size: 15px; }
+.banner button { margin-left: 8px; padding: 6px 12px; }
+.banner.warn { background: #fff4e5; color: #8a4b00; }
+.banner.bad { background: #fde8e7; color: #8f1d14; }
+.banner.ok { background: #e6f4ea; color: #1e5631; }
+
+.cards { display: flex; flex-direction: column; gap: 10px; }
+.card { display: flex; justify-content: space-between; gap: 12px; background: #fff; border-radius: 14px; padding: 14px; box-shadow: 0 1px 2px rgba(0, 0, 0, .06); }
+.card.is-done { background: #fafbfc; }
+.card-main { flex: 1; min-width: 0; }
+.who { font-size: 20px; font-weight: 700; }
+.plan { color: #3e4c59; font-size: 15px; margin-top: 2px; }
+.status { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px; }
+.card-side { display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 132px; flex-shrink: 0; }
+
+.chip { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 14px; background: #eef0f3; color: #3e4c59; }
+.chip.green { background: #e6f4ea; color: #1e5631; }
+.chip.blue { background: #e6effa; color: #1a4b84; }
+.chip.gray { background: #eef0f3; color: #616e7c; }
+
+.big { font-size: 22px; font-weight: 700; padding: 16px 10px; border: none; color: #fff; }
+.big.in { background: #1f8a4c; }
+.big.out { background: #2563b0; }
+.done { text-align: center; color: #616e7c; font-size: 14px; padding: 18px 0; }
+.link { background: none; border: none; color: #2563b0; padding: 4px; font-size: 14px; text-decoration: underline; }
+.wide { width: 100%; margin-top: 12px; padding: 14px; font-size: 17px; }
+.secondary { background: #fff; }
+.danger { background: #c0392b; color: #fff; border: none; font-weight: 700; }
+
+.flags { margin: 6px 0 0; padding-left: 18px; color: #8a4b00; font-size: 14px; }
+.memo { margin-top: 6px; font-size: 14px; color: #3e4c59; background: #f4f5f7; border-radius: 8px; padding: 4px 8px; }
+
+.tomorrow { margin-top: 18px; background: #fff; border-radius: 12px; padding: 10px 14px; }
+.tomorrow summary { font-weight: 700; cursor: pointer; }
+.tlist { margin: 4px 0; padding-left: 18px; }
+
+.close-area { margin-top: 26px; padding-top: 16px; border-top: 1px dashed #c8ced6; }
+.close-btn { width: 100%; background: #b54708; color: #fff; border: none; font-size: 19px; font-weight: 700; padding: 16px; }
+
+/* 下から出る小窓 */
+.sheet { position: fixed; inset: 0; z-index: 20; background: rgba(15, 23, 32, .45); display: flex; align-items: flex-end; justify-content: center; }
+.sheet-box {
+  width: 100%; max-width: 640px; max-height: 92vh; overflow: auto; background: #fff; border-radius: 18px 18px 0 0;
+  padding: 20px 18px calc(18px + env(safe-area-inset-bottom));
+}
+.ask-name { font-size: 22px; font-weight: 700; }
+.ask-kind { font-size: 34px; font-weight: 800; margin: 6px 0; }
+.ask-kind.in { color: #1f8a4c; }
+.ask-kind.out { color: #2563b0; }
+.ask-time { font-size: 20px; }
+.ask-plan { color: #52606d; margin-top: 4px; }
+.big-note { font-size: 18px; margin: 8px 0; }
+.note { font-size: 15px; padding: 8px 10px; border-radius: 8px; }
+.note.warn { background: #fff4e5; color: #8a4b00; }
+.note.bad { background: #fde8e7; color: #8f1d14; }
+.sheet-actions { display: flex; gap: 10px; margin-top: 16px; }
+.sheet-actions > button { flex: 1; padding: 14px; font-size: 17px; }
+textarea { width: 100%; font: inherit; font-size: 16px; padding: 10px; border-radius: 10px; border: 1px solid #c8ced6; }
+.name-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.name-grid button { padding: 14px 8px; font-size: 17px; }
+
+.close-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.crow { border: 1px solid #e4e7eb; border-radius: 12px; padding: 10px 12px; }
+.cname { font-weight: 700; font-size: 17px; }
+.cplan, .cpunch { font-size: 14px; color: #52606d; }
+.cline { margin-top: 4px; }
+.attend label { display: inline-flex; align-items: center; gap: 4px; margin: 6px 14px 0 0; font-size: 16px; }
+.attend input { width: 20px; height: 20px; }
+
+/* 知らせは上に出す（下の小窓のボタンを隠さないように） */
+.toast { position: fixed; left: 50%; top: calc(64px + env(safe-area-inset-top)); transform: translateX(-50%); z-index: 30;
+  background: #1f2933; color: #fff; padding: 12px 18px; border-radius: 10px; max-width: 92vw; font-size: 15px; }
+.toast.bad { background: #b42318; }
+.toast.ok { background: #1f8a4c; }
+
+@media (max-width: 420px) {
+  .card { flex-direction: column; }
+  .card-side { width: auto; flex-direction: row; flex-wrap: wrap; }
+  .card-side .big { flex: 1 1 100%; }
+  .clock { font-size: 24px; }
+}
