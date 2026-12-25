@@ -146,13 +146,45 @@ t('月給の人の割増（見本の契約：時給1,000円・固定30,000円）
   assert.ok(!r.issues.some(function (x) { return x.rule === 'premium'; }), '20,500円は固定30,000円に収まる');
 });
 
-t('月給の人：7日続けて働くと確定できず、割増が固定を超えても確定できない', function () {
+t('月給の人：7日続けて働いても休みの決まりでは止めない（4週4休）。割増が固定を超えたら確定できない', function () {
   var s = ['01-03', '01-04', '01-05', '01-06', '01-07', '01-08', '01-09'].map(function (d) { return sh('m', '2027-' + d, 19, 29, 20); });
   var r = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: s, settings: ST });
   var rules = r.issues.filter(function (x) { return x.level === 'block'; }).map(function (x) { return x.rule; });
-  assert.ok(rules.indexOf('dayoff') >= 0);
+  assert.ok(rules.indexOf('dayoff') < 0, '休みの無い週があってもよい');
   assert.ok(rules.indexOf('premium') >= 0);
-  assert.strictEqual(R.monthlyPremium(s, ST).holidayMin, 9 * 60, '土曜が法定休日の労働');
+  assert.strictEqual(R.monthlyPremium(s, ST).holidayMin, 0, '4週間で4日休めるので法定休日の労働は無い');
+});
+
+t('4週4休：2027/1/1 から28日ごとに数える', function () {
+  assert.strictEqual(R.restBlockStart('2027-01-01', ST), '2027-01-01');
+  assert.strictEqual(R.restBlockStart('2027-01-28', ST), '2027-01-01');
+  assert.strictEqual(R.restBlockStart('2027-01-29', ST), '2027-01-29');
+  assert.strictEqual(R.restBlockStart('2026-12-31', ST), '2026-12-04', '前の日付もさかのぼって数える');
+});
+
+t('4週4休：4週間に24日までは確定できる、25日働くと確定できない（最後の勤務日を示す）', function () {
+  function days(n) { var out = []; for (var i = 0; i < n; i++) out.push(sh('p', R.addDays('2027-01-01', i), 14.5, 17.5)); return out; }
+  var ok = R.check({ store: 'ikebukuro', period: '2027-01-2', staff: STAFF, shifts: days(24), settings: ST });
+  assert.ok(!ok.issues.some(function (x) { return x.rule === 'dayoff'; }), '24日なら休みが4日ある');
+  var ng = R.check({ store: 'ikebukuro', period: '2027-01-2', staff: STAFF, shifts: days(25), settings: ST });
+  var d = ng.issues.filter(function (x) { return x.rule === 'dayoff'; });
+  assert.strictEqual(d.length, 1);
+  assert.strictEqual(d[0].level, 'block');
+  assert.ok(d[0].message.indexOf('4週間の休みが 3日') >= 0, d[0].message);
+  assert.deepStrictEqual(d[0].dates, ['2027-01-25']);
+  var first = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: days(25), settings: ST });
+  assert.ok(first.issues.some(function (x) { return x.rule === 'dayoff'; }), '前半の期間を見ても、後半とつながる4週間で止める');
+});
+
+t('4週4休：月をまたぐ4週間は、足りない日の労働を法定休日（35%）にして、その日のある月で数える', function () {
+  // 1/29〜2/22 の25日、14:30-23:00。1/29 から始まる4週間で休みが3日
+  var all = []; for (var i = 0; i < 25; i++) all.push(sh('m', R.addDays('2027-01-29', i), 14.5, 23, 19));
+  var hol = R.holidayWorkDates(all, ST);
+  assert.deepStrictEqual(Object.keys(hol), ['2027-02-22']);
+  var jan = all.filter(function (s) { return s.date < '2027-02-01'; }), feb = all.filter(function (s) { return s.date >= '2027-02-01'; });
+  assert.strictEqual(R.monthlyPremium(feb, ST, null, all).holidayMin, R.netMin(all[24]), '2/22 の実働だけ');
+  assert.strictEqual(R.monthlyPremium(jan, ST, null, all).holidayMin, 0);
+  assert.strictEqual(R.monthlyPremium(feb, ST).holidayMin, 0, '2月だけでは22日なので休みが足りている');
 });
 
 t('アルバイト：8時間ちょうどは可、超えたら確定できない', function () {

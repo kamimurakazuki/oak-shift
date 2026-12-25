@@ -13,6 +13,9 @@
     weekStartDow: 0,            // 1週間は日曜〜土曜（就業規則 第25条）
     dailyMaxMin: 8 * 60,        // 1日 実働8時間まで（8時間ちょうどは可）
     weekMaxMin: 40 * 60,        // 週40時間まで
+    restBaseDate: '2027-01-01', // 休みは4週4休（就業規則 第28条）。この日から28日ごとに数える
+    restBlockDays: 28,          // 4週間
+    restMinDays: 4,             // 4週間で4日以上休む（休みの無い週があってもよい）
     partWeekMin: 0,             // アルバイトの週・半月・月の上限（分）。0 は使わない。値は設定タブで決める
     partHalfMin: 0,
     partMonthMin: 0,
@@ -206,7 +209,8 @@
     add('block', 'day8', '1日の実働が ' + fmtDur(st.dailyMaxMin) + ' を超える（ちょうどは可）。' + otNote);
     add('block', 'close', fmtTime(st.closeStartMin) + ' まで働く日の実働が ' + fmtDur(st.closeMaxMin) + ' を超える（締めが延びても8時間に収まるように）。' + otNote);
     add('block', 'week40', '1週間（日〜土）の実働が ' + fmtDur(st.weekMaxMin) + ' を超える。' + otNote);
-    add('block', 'dayoff', '1週間（日〜土）に休みが1日もない');
+    var rtl = restTerms(st);
+    add('block', 'dayoff', '4週間（' + rtl.base.replace(/-/g, '/') + ' から' + rtl.days + '日ごと）に休みが' + rtl.min + '日ない（休みの無い週があってもよい）');
     st.types.forEach(function (ty) {
       if (ty.maxPerWeek) add('block', 'type-' + ty.key, ty.label + 'は1週間に' + ty.maxPerWeek + '回まで');
     });
@@ -244,6 +248,28 @@
   /* ---------- 集計 ---------- */
   function groupBy(arr, keyFn) { var m = {}; arr.forEach(function (x) { var k = keyFn(x); (m[k] = m[k] || []).push(x); }); return m; }
 
+  // 4週4休：その日が入る4週間の初日（restBaseDate から28日ごと。前の日付もさかのぼって数える）
+  function restTerms(st) {
+    st = st || DEFAULT_SETTINGS;
+    return { base: st.restBaseDate || DEFAULT_SETTINGS.restBaseDate, days: st.restBlockDays || DEFAULT_SETTINGS.restBlockDays,
+      min: st.restMinDays || DEFAULT_SETTINGS.restMinDays };
+  }
+  function restBlockStart(iso, st) {
+    var r = restTerms(st), diff = Math.round((parseDate(iso) - parseDate(r.base)) / 86400000);
+    return addDays(r.base, Math.floor(diff / r.days) * r.days);
+  }
+  // 4週間の休みが4日に満たない分の勤務日＝法定休日の労働の日（最後の勤務日からさかのぼって、足りない日数分）
+  function holidayWorkDates(shifts, st) {
+    var r = restTerms(st), out = {};
+    var byBlock = groupBy(shifts, function (s) { return restBlockStart(s.date, st); });
+    Object.keys(byBlock).forEach(function (b) {
+      var days = {}; byBlock[b].forEach(function (s) { if (netMin(s) > 0) days[s.date] = true; });
+      var ds = Object.keys(days).sort(), over = ds.length - (r.days - r.min);
+      if (over > 0) ds.slice(-over).forEach(function (d) { out[d] = true; });
+    });
+    return out;
+  }
+
   function isObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
   // その人の月給の契約。人ごとの契約（monthlyStaff）があればそれ、なければ共通の monthly
   function monthlyContract(staff, st) {
@@ -258,11 +284,11 @@
   function contractReady(c) { return hasYenTerms(c) || !!(c && c.maxMonthMin > 0); }
 
   // 月給の人の割増（円）。月の全シフトで計算する。contract を渡さないときは共通の monthly
-  function monthlyPremium(shifts, st, contract) {
+  // allShifts（その人の前後の月も入ったシフト）を渡すと、月をまたぐ4週間の休みも数える
+  function monthlyPremium(shifts, st, contract, allShifts) {
     st = st || DEFAULT_SETTINGS;
     var c = contract || st.monthly, hourly = c.baseYen / c.baseHours;
     var net = 0, night = 0, overDay = 0, weekMap = {}, holiday = 0;
-    var byWeek = groupBy(shifts, function (s) { return weekStartOf(s.date, st.weekStartDow); });
     shifts.forEach(function (s) {
       var n = netMin(s); net += n; night += nightMin(s, st);
       var o = Math.max(0, n - 480); overDay += o;
@@ -271,11 +297,9 @@
     });
     var overWeek = 0;
     Object.keys(weekMap).forEach(function (w) { overWeek += Math.max(0, weekMap[w] - st.weekMaxMin); });
-    // 7日続けて働いた週は、最後の日が法定休日の労働（35%）
-    Object.keys(byWeek).forEach(function (w) {
-      var days = {}; byWeek[w].forEach(function (s) { days[s.date] = (days[s.date] || 0) + netMin(s); });
-      if (Object.keys(days).length >= 7) holiday += days[addDays(w, 6)] || 0;
-    });
+    // 4週間の休みが4日に満たない分の勤務日の労働は、法定休日の労働（35%）
+    var hol = holidayWorkDates(allShifts || shifts, st);
+    shifts.forEach(function (s) { if (hol[s.date]) holiday += netMin(s); });
     var overMonth = Math.max(0, net - overDay - overWeek - c.baseHours * 60);
     var overtime = overDay + overWeek + overMonth;
     var yen = overtime / 60 * hourly * 1.25 + night / 60 * hourly * 0.25 + holiday / 60 * hourly * 0.35;
@@ -299,7 +323,7 @@
     };
     if (staff.kind === 'monthly') {
       var mc = monthlyContract(staff, st);
-      if (hasYenTerms(mc)) out.premium = monthlyPremium(inMonth, st, mc);
+      if (hasYenTerms(mc)) out.premium = monthlyPremium(inMonth, st, mc, mine);
     }
     return out;
   }
@@ -373,13 +397,25 @@
           var worst = tot + closes.length * st.closeMarginMin;
           if (closes.length && worst > st.partWeekMin) add('warn', 'closeMargin', p.id, w, p.name + '：' + label + 'は予定 ' + fmtDur(tot) + 'ですが、締めが' + st.closeMarginMin + '分ずつ延びると ' + fmtDur(worst) + '（週' + fmtDur(st.partWeekMin) + 'まで）', closes.map(function (s) { return s.date; }));
         }
-        var days = {}; ws.forEach(function (s) { days[s.date] = 1; });
-        if (Object.keys(days).length >= 7) add('block', 'dayoff', p.id, w, p.name + '：' + label + 'に休みがありません（週1日は休み）', wd);
         st.types.forEach(function (ty) {
           if (!ty.maxPerWeek) return;
           var c = ws.filter(function (s) { var t = classify(s, p.store, s.date, st); return t && t.key === ty.key; });
           if (c.length > ty.maxPerWeek) add('block', 'type-' + ty.key, p.id, w, p.name + '：' + label + 'の' + ty.label + 'が ' + c.length + '回（週' + ty.maxPerWeek + '回まで）', c.map(function (s) { return s.date; }));
         });
+      });
+    });
+
+    // 4週間ごと（4週4休。前後の期間のシフトも数える。まだ組んでいない日は休みとして数える）
+    var rt = restTerms(st), blocks = {};
+    dates.forEach(function (d) { blocks[restBlockStart(d, st)] = true; });
+    Object.keys(blocks).sort().forEach(function (b) {
+      var bEnd = addDays(b, rt.days - 1);
+      storeStaff.forEach(function (p) {
+        var days = {};
+        all.forEach(function (s) { if (s.staffId === p.id && s.date >= b && s.date <= bEnd && netMin(s) > 0) days[s.date] = true; });
+        var ds = Object.keys(days).sort(), off = rt.days - ds.length;
+        if (off >= rt.min || !ds.some(function (d) { return inPeriod(d); })) return;
+        add('block', 'dayoff', p.id, b, p.name + '：' + md(b) + '〜' + md(bEnd) + 'の4週間の休みが ' + off + '日です（4週間で' + rt.min + '日は休み）', ds.slice(-(rt.min - off)));
       });
     });
 
@@ -397,7 +433,7 @@
         if (!c) return;
         if (c.maxMonthMin && month > c.maxMonthMin) add('block', 'monthHours', p.id, ym, p.name + '：' + ym.replace('-', '年') + '月が ' + fmtDur(month) + '（月' + fmtDur(c.maxMonthMin) + 'まで）');
         if (hasYenTerms(c)) {
-          var pr = monthlyPremium(monthShifts, st, c);
+          var pr = monthlyPremium(monthShifts, st, c, ps);
           if (pr.premiumYen > c.fixedPremiumYen) add('block', 'premium', p.id, ym,
             p.name + '：残業・深夜の割増が ' + yen(pr.premiumYen) + 'で、固定割増手当 ' + yen(c.fixedPremiumYen) + 'を ' + yen(pr.extraYen) + '超えます（月給に収まりません）');
         }
@@ -447,6 +483,7 @@
     parseTime: parseTime, parseRange: parseRange, fmtTime: fmtTime, fmtDur: fmtDur, hoursToMin: hoursToMin, minToHours: minToHours,
     requiredBreakMin: requiredBreakMin, breakFor: breakFor, netMin: netMin, nightMin: nightMin, placeBreaks: placeBreaks,
     breakSlots: breakSlots, openHours: openHours, dayCount: dayCount, onDuty: onDuty, ruleList: ruleList,
+    restBlockStart: restBlockStart, holidayWorkDates: holidayWorkDates,
     classify: classify, typeTimes: typeTimes, monthlyPremium: monthlyPremium, monthlyContract: monthlyContract, hasYenTerms: hasYenTerms,
     summarize: summarize, check: check,
     periodDates: periodDates, periodOf: periodOf, weekStartOf: weekStartOf, addDays: addDays, dow: dow,
