@@ -212,7 +212,7 @@
     var rtl = restTerms(st);
     add('block', 'dayoff', '4週間（' + rtl.base.replace(/-/g, '/') + ' から' + rtl.days + '日ごと）に休みが' + rtl.min + '日ない（休みの無い週があってもよい）');
     st.types.forEach(function (ty) {
-      if (ty.maxPerWeek) add('block', 'type-' + ty.key, ty.label + 'は1週間に' + ty.maxPerWeek + '回まで');
+      if (ty.maxPerWeek) add('block', 'type-' + ty.key, ty.label + 'は1週間に' + ty.maxPerWeek + '回まで（アルバイトだけ。月給の人は見ない）');
     });
     add('block', 'partMonth', '先月 ' + dur(st.partMonthMin) + ' を超えたアルバイトが、今月も超える');
     var c = st.monthly, per = isObj(st.monthlyStaff) && Object.keys(st.monthlyStaff).length > 0;
@@ -397,7 +397,7 @@
           var worst = tot + closes.length * st.closeMarginMin;
           if (closes.length && worst > st.partWeekMin) add('warn', 'closeMargin', p.id, w, p.name + '：' + label + 'は予定 ' + fmtDur(tot) + 'ですが、締めが' + st.closeMarginMin + '分ずつ延びると ' + fmtDur(worst) + '（週' + fmtDur(st.partWeekMin) + 'まで）', closes.map(function (s) { return s.date; }));
         }
-        st.types.forEach(function (ty) {
+        if (p.kind !== 'monthly') st.types.forEach(function (ty) { // 型の回数はアルバイトだけ（2026-12-25 上村さん「月給の人は外す」）
           if (!ty.maxPerWeek) return;
           var c = ws.filter(function (s) { var t = classify(s, p.store, s.date, st); return t && t.key === ty.key; });
           if (c.length > ty.maxPerWeek) add('block', 'type-' + ty.key, p.id, w, p.name + '：' + label + 'の' + ty.label + 'が ' + c.length + '回（週' + ty.maxPerWeek + '回まで）', c.map(function (s) { return s.date; }));

@@ -1150,7 +1150,7 @@
       var we = ty.weekendStores && ty.weekendStores.indexOf(S.store) >= 0;
       h += '<li>' + esc(ty.label) + '：' + fmt(ty.start) + '〜' + fmt(ty.end) +
         (we ? '（土日は ' + fmt(ty.weekendStart) + '〜' + fmt(ty.weekendEnd) + '）' : '') +
-        (ty.breakMin ? '・休憩' + ty.breakMin + '分' : '') + (ty.maxPerWeek ? '・1週間に' + ty.maxPerWeek + '回まで' : '') + '</li>';
+        (ty.breakMin ? '・休憩' + ty.breakMin + '分' : '') + (ty.maxPerWeek ? '・1週間に' + ty.maxPerWeek + '回まで（アルバイトだけ）' : '') + '</li>';
     });
     h += '</ul>';
     var o = st.open && st.open[S.store];

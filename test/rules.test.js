@@ -238,6 +238,15 @@ t('早番が週4回は確定できない', function () {
   assert.ok(r.issues.some(function (x) { return x.rule === 'type-early' && x.level === 'block'; }));
 });
 
+t('月給の人は型の回数を見ない（早番が週6回でも確定できる）', function () {
+  var s = ['01-04', '01-05', '01-06', '01-07', '01-08', '01-09'].map(function (d) { return sh('m', '2027-' + d, 14.5, 23, 19); });
+  var r = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: s, settings: ST });
+  assert.ok(!r.issues.some(function (x) { return /^type-/.test(x.rule); }), JSON.stringify(r.issues.map(function (x) { return x.rule; })));
+  var p = s.map(function (x) { return Object.assign({}, x, { staffId: 'p' }); });
+  var rp = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: p, settings: ST });
+  assert.ok(rp.issues.some(function (x) { return x.rule === 'type-early' && x.level === 'block'; }), 'アルバイトは今までどおり');
+});
+
 t('人がいない時間は印だけ', function () {
   var r = R.check({ store: 'sannomiya', period: '2027-01-1', staff: [{ id: 'p', name: 'x', store: 'sannomiya', kind: 'part' }], shifts: [sh('p', '2027-01-05', 19, 23)] });
   var cov = r.issues.filter(function (x) { return x.rule === 'cover' && x.scope.indexOf('2027-01-05') === 0; });
