@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="打刻">
 <meta name="theme-color" content="#1f2933">
 <title>打刻</title>
-<link rel="stylesheet" href="punch.css?v=2026122405">
+<link rel="stylesheet" href="punch.css?v=2026122813">
 </head>
 <body>
 <div id="message" class="message" hidden></div>
@@ -26,25 +26,39 @@
   </header>
   <div id="banners"></div>
   <main>
-    <h2 class="sec">今日の予定</h2>
-    <p class="hint">自分の名前の「出勤」「退勤」を押してください。休憩は押さなくて大丈夫です（予定の休憩のとおりになります）。</p>
-    <div id="today" class="cards"></div>
-    <button type="button" id="btnOther" class="wide secondary">予定にない人が出勤する</button>
-    <details id="tomorrowBox" class="tomorrow">
-      <summary>明日の予定</summary>
-      <div id="tomorrow"></div>
-    </details>
-    <div class="close-area">
-      <button type="button" id="btnClose" class="close-btn">締める（日報に入れる）</button>
-      <p class="hint">お店を閉めるとき、最後の人が押します。まだ退勤を押していない人は、予定の終わりの時刻で退勤になります。</p>
+    <div id="home">
+      <div class="home-grid">
+        <section>
+          <h2 class="sec">自分の名前を押してください</h2>
+          <div id="today"></div>
+        </section>
+        <section>
+          <h2 class="sec">今日のシフト表</h2>
+          <div id="board" class="board"></div>
+        </section>
+      </div>
+      <details id="yesterdayBox" class="tomorrow" hidden>
+        <summary>前の日の時間を見る</summary>
+        <div id="yesterday"></div>
+      </details>
+      <details id="tomorrowBox" class="tomorrow">
+        <summary>明日の予定</summary>
+        <div id="tomorrow"></div>
+      </details>
+      <div class="close-area">
+        <button type="button" id="btnClose" class="close-btn">締める（日報に入れる）</button>
+        <p class="hint">お店を閉めるとき、最後の人が押します。押し忘れても、次の日にこの画面が自動で日報に入れます。</p>
+      </div>
     </div>
+    <div id="person" hidden></div>
   </main>
 </div>
 <div id="sheet" class="sheet" hidden role="dialog" aria-modal="true"></div>
 <div id="toast" class="toast" hidden role="status"></div>
-<script src="config.js?v=2026122405"></script>
-<script src="punch-rules.js?v=2026122405"></script>
-<script src="api.js?v=2026122405"></script>
-<script src="punch.js?v=2026122405"></script>
+<script src="config.js?v=2026122813"></script>
+<script src="punch-rules.js?v=2026122813"></script>
+<script src="api.js?v=2026122813"></script>
+<script src="punch-demo.js?v=2026122813"></script>
+<script src="punch.js?v=2026122813"></script>
 </body>
 </html>

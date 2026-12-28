@@ -3,6 +3,7 @@
  *  ・はじめの設定：タブを作り、鍵を作ってスクリプトのプロパティに入れ、鍵つきのリンクを画面に出す
  *  ・鍵つきのリンクを見る：同じリンクをもう一度出す
  *  ・打刻用のリンクを見る（池袋／三宮）：店に置く端末で開くリンク。店ごとの打刻の鍵（できるのは打刻と今日の予定を見ることだけ）
+ *  ・打刻を直す人のリンクを見る：設定タブの「打刻を直す人」に書いた1人に渡すリンク。これで開いた端末だけが打刻を直せる
  * 鍵はログに出さず、関数の返り値にも入れない。リンクはメニューを押した人の画面にだけ出る。
  * リンクは「#k=鍵」の形（# のあとはブラウザの外へ送られないので、GitHub のサーバーに鍵が届かない）。
  */
@@ -17,6 +18,7 @@ function onOpen() {
     .addSeparator()
     .addItem('打刻用のリンクを見る（池袋）', 'showPunchLinkIkebukuro')
     .addItem('打刻用のリンクを見る（三宮）', 'showPunchLinkSannomiya')
+    .addItem('打刻を直す人のリンクを見る', 'showFixLink')
     .addToUi();
 }
 
@@ -95,3 +97,32 @@ function showPunchLink_(store) {
 
 function showPunchLinkIkebukuro() { showPunchLink_('ikebukuro'); }
 function showPunchLinkSannomiya() { showPunchLink_('sannomiya'); }
+
+/* ---------- 打刻を直す人のリンク（1人だけ） ---------- */
+
+// 直す人の鍵。設定タブの名前が変わったら作り直す（前の人のリンクでは直せなくなる）
+function ensureFixKey_(name) {
+  withLock_(function () {
+    var props = PropertiesService.getScriptProperties();
+    if (props.getProperty(FIX_KEY_PROP_) && props.getProperty(FIX_KEY_FOR_PROP_) === name) return;
+    props.setProperty(FIX_KEY_PROP_, (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''));
+    props.setProperty(FIX_KEY_FOR_PROP_, name);
+  });
+}
+
+function showFixLink() {
+  var ui = SpreadsheetApp.getUi(), sh = ensureSheet_(TAB.settings);
+  if (!findSettingRow_(sh, FIXER_SETTING_)) writeBlock_(sh, TAB.settings, Math.max(sh.getLastRow(), 1) + 1, [[FIXER_SETTING_, '']]);
+  var name = getSetting_(FIXER_SETTING_), base = appLink_();
+  if (!name) { ui.alert('設定タブの「' + FIXER_SETTING_ + '」の右の欄に、直す人の名前を1人書いてから、もう一度押してください。'); return; }
+  if (!base) { ui.alert('鍵がまだありません。メニューの「はじめの設定」を先に押してください。'); return; }
+  ensureFixKey_(name);
+  var link = base + '&f=' + encodeURIComponent(PropertiesService.getScriptProperties().getProperty(FIX_KEY_PROP_));
+  var html = HtmlService.createHtmlOutput(
+    '<div style="font:14px sans-serif;line-height:1.6">' +
+    '<p>' + escapeHtml_(name) + ' さんだけに送ってください。このリンクで開いた端末は、両店の打刻を直せるようになります。</p>' +
+    '<p>直した記録には、いつも ' + escapeHtml_(name) + ' さんの名前が残ります。ほかの人には渡さないでください。</p>' +
+    '<textarea readonly style="width:100%;height:72px" onclick="this.select()">' + escapeHtml_(link) + '</textarea></div>'
+  ).setWidth(480).setHeight(280);
+  ui.showModalDialog(html, '打刻を直す人のリンク');
+}

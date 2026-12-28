@@ -114,23 +114,23 @@ t('締めまでいる日は予定の実働7時間30分まで（アルバイト�
   assert.strictEqual(r.issues.filter(function (i) { return i.rule === 'close'; })[0].level, 'warn');
 });
 
-t('週の上限の余白：締めが30分ずつ延びると上限を超える週は印を出す', function () {
-  // 見本の上限は週25時間。遅番 23:30〜29:00（5.5h）×4 = 22h、延びると +2h = 24h → 印なし
+t('締めが30分ずつ延びると社会保険の線（週30時間）に届く週だけ印を出す（ちょうど30時間も）', function () {
+  var ST28 = Object.assign({}, ST, { partWeekMin: 28 * 60 });
+  function run(shifts, st) { return R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: shifts, settings: st || ST28 }).issues; }
+  function has(is, k) { return is.some(function (i) { return i.rule === k; }); }
+  // 遅番 23:30〜29:00（5.5h）×4 ＋ 中番 4.5h ＝ 26.5h。延びても 28.5h → 印なし
   var four = ['01-04', '01-05', '01-06', '01-07'].map(function (d) { return sh('p', '2027-' + d, 23.5, 29); });
-  var r = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: four, settings: ST });
-  assert.ok(!r.issues.some(function (i) { return i.rule === 'closeMargin'; }));
-  // 中番 4.5h を足すと 26.5h → 上限超えは partWeek（理由が要る）。余白の印は出さない（二重に出さない）
-  var plusMid = four.concat([sh('p', '2027-01-08', 19, 23.5)]);
-  r = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: plusMid, settings: ST });
-  assert.ok(r.issues.some(function (i) { return i.rule === 'partWeek'; }));
-  assert.ok(!r.issues.some(function (i) { return i.rule === 'closeMargin'; }));
-  // 遅番×4 ＋ 早番の短い勤務 2h ＝ 24h（上限内）。延びると 26h → 印（warn）
-  var plusShort = four.concat([sh('p', '2027-01-08', 14.5, 16.5)]);
-  r = R.check({ store: 'ikebukuro', period: '2027-01-1', staff: STAFF, shifts: plusShort, settings: ST });
-  var m = r.issues.filter(function (i) { return i.rule === 'closeMargin'; });
-  assert.strictEqual(m.length, 1);
-  assert.strictEqual(m[0].level, 'warn');
-  assert.ok(/26時間/.test(m[0].message), m[0].message);
+  var is = run(four.concat([sh('p', '2027-01-08', 19, 23.5)]));
+  assert.ok(!has(is, 'closeMargin')); assert.ok(!has(is, 'partWeek'));
+  // 遅番×4 ＋ 6h ＝ 28h（上限ちょうど）。延びると 30h → 印（warn）
+  is = run(four.concat([sh('p', '2027-01-08', 17.5, 23.5)]));
+  var m = is.filter(function (i) { return i.rule === 'closeMargin'; });
+  assert.strictEqual(m.length, 1); assert.strictEqual(m[0].level, 'warn');
+  assert.ok(/30時間（社会保険の線の週30時間に届きます）/.test(m[0].message), m[0].message);
+  assert.ok(!has(is, 'partWeek'));
+  // 上限（28時間）を超えた週は partWeek（理由が要る）だけ。二重に出さない
+  is = run(four.concat([sh('p', '2027-01-08', 16, 23.5)]));
+  assert.ok(has(is, 'partWeek')); assert.ok(!has(is, 'closeMargin'));
 });
 
 t('月給の人の割増（見本の契約：時給1,000円・固定30,000円）', function () {

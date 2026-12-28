@@ -2,21 +2,26 @@
  * 打刻（店の端末）と、打刻・実績の一覧（シフト作成画面）の受け口。
  *
  * 店の端末は「打刻の鍵」（店ごと・pk）で呼ぶ。できるのは：
- *   pView 今日の予定と打刻を見る／pPunch 出勤・退勤／pCancel 押した直後の取り消し／pMemo メモ／pClose 締めて日報に入れる
+ *   pView 今日の予定と打刻を見る／pPunch 出勤・休憩・戻り・退勤／pCancel 押した直後の取り消し／pMemo メモ／pClose 締めて日報に入れる
  *   返すのは名前・予定の時刻・休憩・打刻だけ（時給・割増・設定は返さない）
  * シフト作成画面の鍵（k）で呼べるのは：
- *   punchList 期間の一覧／punchFix 直す（名前と理由が要る）／punchClose 締める／punchNippo 日報に入れ直す
+ *   punchList 期間の一覧（見るだけ）。ここから右は「直す人の鍵」（f）も要る：punchFix 直す（理由が要る）／punchClose 締める／punchNippo 日報に入れ直す
  *
  * 時刻はサーバーの時計で決める（端末の時計は使わない）。
  * 打刻のタブには足すだけ。消す・書き換えることはしない。
  */
 
 var PUNCH_KEY_PROP_ = { ikebukuro: 'PUNCH_KEY_ikebukuro', sannomiya: 'PUNCH_KEY_sannomiya' };
+var FIX_KEY_PROP_ = 'FIX_KEY', FIX_KEY_FOR_PROP_ = 'FIX_KEY_FOR';   // 打刻を直す人の鍵と、その鍵を渡した人の名前
+var FIXER_SETTING_ = '打刻を直す人';                               // 設定タブの行（店の名簿と同じ名前を書く）
 var NIPPO_SETTING_ = { ikebukuro: '池袋の日報', sannomiya: '三宮の日報' };
 var STORE_LABEL_ = { ikebukuro: '池袋', sannomiya: '三宮' };
 var ROUTE_DEVICE_ = '打刻端末';
 var ROUTE_ADMIN_ = '管理画面';
+var ROUTE_AUTO_ = '自動';   // 締めを押し忘れた前の日を、端末の画面が自動で締めた
 var NIPPO_COL_LABEL_ = { K: '名前', Q: '出勤予定の始め', T: '出勤予定の終わり', V: '実績の始め', Y: '実績の終わり' };
+
+var PUNCH_KINDS_ = { in: true, rest: true, back: true, out: true };   // 端末で押せる・取り消せるもの
 
 // テストで差し替える
 function nowMs_() { return Date.now(); }
@@ -32,8 +37,9 @@ function newId_() { return Utilities.getUuid().replace(/-/g, '').slice(0, 12); }
 function revMap_(m) { var r = {}; Object.keys(m).forEach(function (k) { r[m[k]] = k; }); return r; }
 
 function rowToEvent_(r) {
-  var kinds = revMap_(OakPunch.KIND), modes = revMap_(OakPunch.FIX_MODE);
+  var kinds = revMap_(OakPunch.KIND);
   var kind = kinds[str_(r[5])] || str_(r[5]);
+  var modes = revMap_(kind === 'fix' ? OakPunch.FIX_MODE : OakPunch.PUNCH_MODE);
   return {
     id: str_(r[0]), at: str_(r[1]), store: str_(r[2]), day: normDate_(r[3]), staffId: str_(r[4]), kind: kind,
     min: r[6] === '' || r[6] === null ? null : toNum_(r[6]),
@@ -43,7 +49,7 @@ function rowToEvent_(r) {
 }
 
 function eventToRow_(e) {
-  var mode = e.kind === 'fix' ? (OakPunch.FIX_MODE[e.mode] || e.mode) : (e.mode || '');
+  var mode = (e.kind === 'fix' ? OakPunch.FIX_MODE[e.mode] : OakPunch.PUNCH_MODE[e.mode]) || e.mode || '';
   return [e.id, e.at, e.store, e.day, e.staffId || '', OakPunch.KIND[e.kind] || e.kind,
     e.min === null || e.min === undefined ? '' : e.min, e.end === null || e.end === undefined ? '' : e.end,
     mode, e.route || '', e.by || '', e.text || '', e.ref || ''];
@@ -99,14 +105,16 @@ function dayData_(store, day, base) {
   });
   var closes = evs.filter(function (e) { return e.kind === 'close'; }).sort(function (a, b) { return a.at.localeCompare(b.at); });
   var lastClose = closes.length ? closes[closes.length - 1] : null;
+  var fixAt = {};   // 直しは、その場でその人の分を日報に入れる。直しより前に押した記録も、もう済んだこととして数えない
+  evs.forEach(function (e) { if (e.kind === 'fix' && !(fixAt[e.staffId] > e.at)) fixAt[e.staffId] = e.at; });
   var afterClose = !!lastClose && evs.some(function (e) {
-    return e.kind !== 'close' && e.kind !== 'memo' && e.at > lastClose.at;
+    return e.kind !== 'close' && e.kind !== 'memo' && e.kind !== 'fix' && e.at > lastClose.at && !(fixAt[e.staffId] >= e.at);
   });
   return { day: day, people: people, lastClose: lastClose, afterClose: afterClose, confirmed: periodFinal };
 }
 
 function canCancel_(e, nowMsVal) {
-  return !!e && e.route === ROUTE_DEVICE_ && (e.kind === 'in' || e.kind === 'out') &&
+  return !!e && e.route === ROUTE_DEVICE_ && PUNCH_KINDS_[e.kind] === true &&
     nowMsVal - Date.parse(e.at) <= OakPunch.CANCEL_MIN * 60000;
 }
 
@@ -115,7 +123,9 @@ function devicePerson_(x, nowMsVal) {
   function pt(e) { return e ? { id: e.id, min: e.min, cancelable: canCancel_(e, nowMsVal) } : null; }
   return {
     staffId: x.staffId, name: x.name, plan: x.plan,
+    auto: x.plan ? OakPunch.autoInfo(x.plan, x.sm.in) : null,
     in: pt(x.sm.in), out: pt(x.sm.out), closeout: x.sm.closeout ? { min: x.sm.closeout.min } : null,
+    breaks: x.sm.breaks.map(function (b) { return { start: pt(b.start), end: pt(b.end) }; }),
     attend: x.sm.attend ? x.sm.attend.kind : null, fixed: !!x.sm.fix,
     memos: x.sm.memos.map(function (m) { return m.text; }),
     act: { state: x.act.state, start: x.act.start, end: x.act.end, flags: x.act.flags.map(function (f) { return { key: f.key, text: f.text }; }) }
@@ -159,7 +169,8 @@ function actionPunchView_(store) {
   var ms = nowMs_(), now = OakPunch.businessNow(ms), base = punchBase_(store);
   var today = dayData_(store, now.day, base);
   var yDay = OakPunch.addDays(now.day, -1), y = dayData_(store, yDay, base);
-  var yNeeds = y.people.length > 0 && (!y.lastClose || y.afterClose || y.lastClose.mode === 'ng');
+  // 締めたあとでも、来た／休みが決まっていない人が残っていれば出す（自動の締めは、その人だけ残して入れる）
+  var yNeeds = y.people.length > 0 && (!y.lastClose || y.afterClose || y.lastClose.mode === 'ng' || y.people.some(noPunch_));
   var inToday = {};
   today.people.forEach(function (x) { inToday[x.staffId] = true; });
   var others = base.staff.filter(function (p) { return p.store === store && p.active && !inToday[p.id]; })
@@ -171,6 +182,8 @@ function actionPunchView_(store) {
     store: store, label: STORE_LABEL_[store], day: now.day, nowMin: now.min,
     today: deviceDay_(today, ms),
     prev: yNeeds ? deviceDay_(y, ms) : null,
+    // 前の日に日報へ入る時刻（違うときに本人がメモを残せるように、締めたあとも出す）
+    yesterday: { day: yDay, people: y.people.map(function (x) { return { staffId: x.staffId, name: x.name, state: x.act.state, start: x.act.start, end: x.act.end }; }) },
     others: others, tomorrow: { day: tDay, confirmed: t.confirmed, people: tomorrow }
   };
 }
@@ -183,7 +196,7 @@ function reqStaffOfStore_(base, store, staffId, activeOnly) {
 
 function actionPunch_(req, store) {
   var kind = req.kind;
-  if (kind !== 'in' && kind !== 'out') throw new AppError('出勤か退勤かが分かりません。', 'bad');
+  if (PUNCH_KINDS_[kind] !== true) throw new AppError('出勤・休憩・退勤のどれかが分かりません。', 'bad');
   var staffId = String(req.staffId || '');
   return withLock_(function () {
     var ms = nowMs_(), now = OakPunch.businessNow(ms), base = punchBase_(store);
@@ -193,13 +206,25 @@ function actionPunch_(req, store) {
     if (kind === 'in' && sm.in) throw new AppError('もう出勤を押しています（' + fmt(sm.in.min) + '）。押し間違いなら、すぐ下の「取り消し」を押してください。', 'bad');
     if (kind === 'in' && (sm.out || sm.closeout)) throw new AppError('今日はもう退勤しています。続けて働くときは、直す人に伝えてください。', 'bad');
     if (kind === 'out' && sm.out) throw new AppError('もう退勤を押しています（' + fmt(sm.out.min) + '）。', 'bad');
-    if (kind === 'out' && sm.closeout) throw new AppError('締めのときに、予定の終わり（' + fmt(sm.closeout.min) + '）で退勤にしてあります。違うときはメモに書いてください。', 'bad');
-    var e = makeEvent_(store, now.day, staffId, kind, { min: now.min, route: ROUTE_DEVICE_ });
-    addEvents_(base, [e]);
-    var d = dayData_(store, now.day, base);
-    var x = d.people.filter(function (p) { return p.staffId === staffId; })[0];
-    return { recorded: { kind: kind, min: now.min, day: now.day }, person: devicePerson_(x, ms) };
+    if (kind === 'out' && !sm.in && !sm.closeout) throw new AppError('まだ出勤を押していません。先に「出勤」を押してください。', 'bad');
+    var d0 = dayData_(store, now.day, base);
+    var x0 = d0.people.filter(function (p) { return p.staffId === staffId; })[0];
+    if (kind === 'rest' || kind === 'back') {
+      var ng = OakPunch.breakGate(kind, now.min, x0 ? x0.plan : null, sm);
+      if (ng) throw new AppError(ng, 'bad');
+      return recordPunch_(base, store, now, staffId, kind, { min: now.min, route: ROUTE_DEVICE_ }, ms);
+    }
+    var reason = req.reason === undefined || req.reason === null || req.reason === '' ? '' : reqMemoText_(req.reason, 200);
+    var g = OakPunch.gate(kind, now.min, x0 ? x0.plan : null, sm, { reason: reason, fromPlan: req.fromPlan === true }, d0.confirmed);
+    if (g.error) throw new AppError(g.error, g.code, { info: g.info });
+    return recordPunch_(base, store, now, staffId, kind, { min: now.min, mode: g.mode, text: g.text, route: ROUTE_DEVICE_ }, ms);
   });
+}
+
+function recordPunch_(base, store, now, staffId, kind, extra, ms) {
+  addEvents_(base, [makeEvent_(store, now.day, staffId, kind, extra)]);
+  var x = dayData_(store, now.day, base).people.filter(function (p) { return p.staffId === staffId; })[0];
+  return { recorded: { kind: kind, min: now.min, day: now.day }, person: devicePerson_(x, ms) };
 }
 
 function actionPunchCancel_(req, store) {
@@ -211,6 +236,11 @@ function actionPunchCancel_(req, store) {
     var done = base.events.some(function (x) { return x.kind === 'cancel' && x.ref === id; });
     if (done) throw new AppError('この記録はもう取り消してあります。', 'bad');
     if (!canCancel_(e, ms)) throw new AppError('押してから' + OakPunch.CANCEL_MIN + '分を過ぎたので、ここでは取り消せません。メモに書いて、直す人に伝えてください。', 'bad');
+    // 取り消せるのは、その人が最後に押したものだけ（休憩のあとに出勤だけ消える、などを防ぐ）
+    var gone = {};
+    base.events.forEach(function (x) { if (x.kind === 'cancel') gone[x.ref] = true; });
+    var later = base.events.some(function (x) { return x.staffId === e.staffId && x.day === e.day && PUNCH_KINDS_[x.kind] === true && !gone[x.id] && x.at > e.at; });
+    if (later) throw new AppError('このあとに押した記録があります。先にそちらを取り消してください。', 'bad');
     addEvents_(base, [makeEvent_(store, e.day, e.staffId, 'cancel', { ref: id, route: ROUTE_DEVICE_ })]);
     return { cancelled: id };
   });
@@ -242,29 +272,34 @@ function actionPunchMemo_(req, store) {
 
 function actionPunchClose_(req, store) {
   var day = reqDeviceDay_(req);
-  return closeDay_(store, day, req.attend, ROUTE_DEVICE_, '');
+  if (req.auto === true && day === OakPunch.businessNow(nowMs_()).day) throw new AppError('自動で締めるのは前の日だけです。', 'bad');
+  return closeDay_(store, day, req.attend, req.auto === true ? ROUTE_AUTO_ : ROUTE_DEVICE_, '');
 }
 
 /* ---------- 締める ---------- */
 
-// 来た／休みを決め、まだ退勤していない人を予定の終わりで退勤にして、日報に入れる
+// 予定があるのに出勤も退勤も押していなくて、来た／休みも決まっていない人
+function noPunch_(x) { return !!x.plan && !x.sm.in && !x.sm.out && !x.sm.closeout && !x.sm.attend && !x.sm.fix; }
+
+// 来た／休みを決め、退勤を押していない人を自動の退勤（予定の終わり）にして、日報に入れる
 function closeDay_(store, day, attend, route, by, force) {
   return withLock_(function () {
     var base = punchBase_(store);
     var d = dayData_(store, day, base);
     if (!d.people.length) throw new AppError('この日は予定も打刻もありません。', 'bad');
+    // 自動の締めは、まだ締めていない日か、締めたあとに押した記録がある日だけ（画面が2つ開いていても1回で済むように）
+    if (route === ROUTE_AUTO_ && d.lastClose && !d.afterClose) return { day: day, nippo: null, skipped: true, result: deviceDay_(d, nowMs_()) };
     var add = [], missing = [];
     d.people.forEach(function (x) {
-      var none = x.plan && !x.sm.in && !x.sm.out && !x.sm.closeout && !x.sm.attend && !x.sm.fix;
-      if (!none) return;
+      if (!noPunch_(x)) return;
       var a = attend && attend[x.staffId];
       if (a === 'present' || a === 'absent') add.push(makeEvent_(store, day, x.staffId, a, { route: route, by: by || '' }));
       else missing.push(x.name);
     });
-    if (missing.length) throw new AppError('出勤も退勤も押していない人がいます。来たか休みかを選んでください：' + missing.join('、'), 'blocked', { names: missing });
+    if (missing.length && route !== ROUTE_AUTO_) throw new AppError('出勤も退勤も押していない人がいます。来たか休みかを選んでください：' + missing.join('、'), 'blocked', { names: missing });
     d.people.forEach(function (x) {
       if (x.plan && !x.sm.fix && (x.sm.in) && !x.sm.out && !x.sm.closeout) {
-        add.push(makeEvent_(store, day, x.staffId, 'closeout', { min: x.plan.end, route: route, by: by || '' }));
+        add.push(makeEvent_(store, day, x.staffId, 'closeout', { min: OakPunch.autoInfo(x.plan, x.sm.in).end, route: route, by: by || '' }));
       }
     });
     addEvents_(base, add);
@@ -402,6 +437,7 @@ function adminPerson_(x) {
   return {
     staffId: x.staffId, name: x.name, plan: x.plan,
     in: pt(x.sm.in), out: pt(x.sm.out), closeout: pt(x.sm.closeout),
+    breaks: x.sm.breaks.map(function (b) { return { start: b.start.min, end: b.end ? b.end.min : null }; }),
     attend: x.sm.attend ? { kind: x.sm.attend.kind, at: x.sm.attend.at, route: x.sm.attend.route, by: x.sm.attend.by } : null,
     fix: f ? { mode: f.mode, start: f.min, end: f.end, reason: f.text, by: f.by, at: f.at } : null,
     memos: x.sm.memos,
@@ -416,21 +452,31 @@ function actionPunchList_(req) {
     var d = dayData_(store, day, base);
     return { day: day, confirmed: d.confirmed, close: closeInfo_(d), people: d.people.map(adminPerson_) };
   });
-  return { today: today, days: days };
+  var fx = fixerInfo_(req);
+  return { today: today, days: days, fixer: { name: fx.name, can: fx.can } };
 }
 
-function reqFixer_(v) {
-  var s = String(v === null || v === undefined ? '' : v).trim();
-  if (!s) throw new AppError('直す人の名前を書いてください。', 'bad');
-  if (s.length > 40) throw new AppError('名前は40文字までにしてください。', 'bad');
-  return s;
+// 打刻を直す・管理画面から締める・日報に入れ直すのは、「直す人の鍵」（f）を持つ人だけ（2026-12-28 決定）
+//  ・直した人の名前は、画面から送られた名前を使わない。設定タブの「打刻を直す人」の名前を記録する
+//  ・設定タブの名前を変えると、前の人の鍵はその場で使えなくなる（Setup.js で新しい鍵を作る）
+function fixerInfo_(req) {
+  var props = PropertiesService.getScriptProperties(), name = getSetting_(FIXER_SETTING_);
+  var key = String(props.getProperty(FIX_KEY_PROP_) || ''), ready = !!(name && key && props.getProperty(FIX_KEY_FOR_PROP_) === name);
+  return { name: name, ready: ready, can: ready && typeof req.f === 'string' && safeEqual_(req.f, key) };
+}
+function reqFixer_(req) {
+  var x = fixerInfo_(req);
+  if (!x.ready) throw new AppError('打刻を直す人がまだ決まっていません。管理者に連絡してください。', 'fixer');
+  if (!x.can) throw new AppError('打刻を直せるのは ' + x.name + ' さんだけです。', 'fixer');
+  return x.name;
 }
 
 function actionPunchFix_(req) {
+  var by = reqFixer_(req);
   var store = reqStore_(req), day = reqPastDay_(req), staffId = String(req.staffId || '');
   var mode = String(req.mode || '');
   if (!OakPunch.FIX_MODE[mode]) throw new AppError('直し方を選んでください。', 'bad');
-  var by = reqFixer_(req.by), reason = reqMemoText_(req.reason, 200);
+  var reason = reqMemoText_(req.reason, 200);
   var extra = { mode: mode, text: reason, by: by, route: ROUTE_ADMIN_ };
   if (mode === 'manual') {
     if (!OakPunch.isMin(req.start) || !OakPunch.isMin(req.end) || req.end <= req.start) throw new AppError('始めと終わりの時刻が正しくありません。', 'bad');
@@ -447,6 +493,8 @@ function actionPunchFix_(req) {
     if (d.lastClose) {
       var only = {}; only[staffId] = true;
       nippo = tryWriteNippo_(store, day, d.people, ROUTE_ADMIN_, !!req.force, only);
+      // 直しが日報に入らなかったら、その日に「日報に入れられませんでした」を残す（あとで「日報に入れ直す」を押せるように）
+      if (!nippo.ok) addEvents_(base, [makeEvent_(store, day, '', 'close', { mode: 'ng', text: '直し：' + nippoSummary_(nippo), route: ROUTE_ADMIN_, by: by })]);
     }
     var x = d.people.filter(function (p) { return p.staffId === staffId; })[0];
     return { person: x ? adminPerson_(x) : null, nippo: nippo };
@@ -454,14 +502,13 @@ function actionPunchFix_(req) {
 }
 
 function actionPunchCloseAdmin_(req) {
-  var store = reqStore_(req), day = reqPastDay_(req);
-  var by = reqFixer_(req.by);
+  var by = reqFixer_(req), store = reqStore_(req), day = reqPastDay_(req);
   return closeDay_(store, day, req.attend, ROUTE_ADMIN_, by, !!req.force);
 }
 
 // 締めたあとに、日報に入れ直す（タブができた・上書きする と決めた とき）
 function actionPunchNippo_(req) {
-  var store = reqStore_(req), day = reqPastDay_(req), by = reqFixer_(req.by);
+  var by = reqFixer_(req), store = reqStore_(req), day = reqPastDay_(req);
   var only = null;
   if (req.staffId) { only = {}; only[String(req.staffId)] = true; }
   return withLock_(function () {

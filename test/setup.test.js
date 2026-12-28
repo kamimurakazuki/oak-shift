@@ -26,7 +26,7 @@ function setup() {
 t('メニューに「はじめの設定」「鍵つきのリンクを見る」「打刻用のリンクを見る（池袋／三宮）」', function () {
   var s = setup();
   s.ctx.onOpen();
-  assert.deepStrictEqual(s.F.menu.items.map(function (x) { return x[1]; }), ['setupOakShift', 'showOakShiftLink', 'showPunchLinkIkebukuro', 'showPunchLinkSannomiya']);
+  assert.deepStrictEqual(s.F.menu.items.map(function (x) { return x[1]; }), ['setupOakShift', 'showOakShiftLink', 'showPunchLinkIkebukuro', 'showPunchLinkSannomiya', 'showFixLink']);
 });
 
 t('打刻用のリンク：店ごとに別の鍵を作り、#s=店&p=鍵 の形で出す。シフト作成の鍵とは別。2回押しても変わらない', function () {
@@ -46,6 +46,23 @@ t('打刻用のリンク：店ごとに別の鍵を作り、#s=店&p=鍵 の形�
   // 打刻の鍵ではシフトの読み込みができない
   var out = JSON.parse(s.ctx.doPost({ postData: { contents: JSON.stringify({ pk: ik, action: 'load', store: 'ikebukuro', period: '2027-01-1' }) } }).getContent());
   assert.strictEqual(out.ok, false);
+});
+
+t('打刻を直す人のリンク：設定タブの1人だけ。名前を変えると鍵が変わる。鍵はログに出ない', function () {
+  var s = setup();
+  s.ctx.setupOakShift();
+  s.ctx.showFixLink();
+  assert.ok(/打刻を直す人/.test(s.alerts[0])); assert.strictEqual(s.F.props.FIX_KEY, undefined);
+  var sh = s.F.active.getSheetByName('設定'), f = s.ctx.findSettingRow_(sh, '打刻を直す人');
+  sh.getRange(f.row, 2).setValue('見本一郎');
+  s.ctx.showFixLink();
+  var k1 = s.F.props.FIX_KEY;
+  assert.ok(/^[0-9a-f]{64}$/.test(k1) && k1 !== s.F.props.APP_KEY);
+  assert.ok(s.shown[s.shown.length - 1].html.indexOf('#k=' + s.F.props.APP_KEY + '&amp;f=' + k1) >= 0);
+  s.ctx.showFixLink(); assert.strictEqual(s.F.props.FIX_KEY, k1);
+  sh.getRange(f.row, 2).setValue('見本花子');
+  s.ctx.showFixLink(); assert.ok(s.F.props.FIX_KEY !== k1); assert.strictEqual(s.F.props.FIX_KEY_FOR, '見本花子');
+  assert.ok(s.logs.every(function (l) { return l.indexOf(k1) < 0 && l.indexOf(s.F.props.FIX_KEY) < 0; }));
 });
 
 t('設定タブの行を足すとき、今ある行の場所と値は変えない', function () {

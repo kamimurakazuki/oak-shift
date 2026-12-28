@@ -23,6 +23,7 @@
     closeStartMin: 29 * 60,     // 29:00 以降に終わる勤務＝締めまでいる勤務
     closeMaxMin: 7 * 60 + 30,   // 締めまでいる日は予定の実働7時間30分まで（締めが30分延びても8時間に収まるように）
     closeMarginMin: 30,         // 締めが延びる見込み（週の上限の余白を見るときに使う）
+    insureWeekMin: 30 * 60,     // 社会保険の線。週30時間以上（ちょうども入る）。締めが延びてここに届く週に黄色の印を出す（2026-12-28 上村さん）
     breakEdgeMin: 30,           // 休憩は出勤直後・退勤直前の30分には入れない
     breakWindow: [19 * 60, 23 * 60], // 休憩は2人いる19〜23時に取る
     breakStepMin: 15,
@@ -225,7 +226,7 @@
     add('reason', 'partMonth', 'アルバイトが1か月 ' + dur(st.partMonthMin) + ' を超える（翌月は必ず以内に戻す）');
     add('warn', 'cover', '営業時間の中に誰もいない時間がある（休憩で誰もいなくなる時間も）');
     add('warn', 'hope', '希望で「×（出られない）」の日に入れている');
-    add('warn', 'closeMargin', 'アルバイトの1週間が、締めが' + st.closeMarginMin + '分ずつ延びると ' + dur(st.partWeekMin) + ' を超える');
+    add('warn', 'closeMargin', 'アルバイトの1週間が、締めが' + st.closeMarginMin + '分ずつ延びると、社会保険の線（週' + fmtDur(st.insureWeekMin) + '）に届く');
     return out;
   }
 
@@ -392,10 +393,10 @@
         var wd = ws.map(function (s) { return s.date; });
         if (tot > st.weekMaxMin) add(p.allowOvertime ? 'warn' : 'block', 'week40', p.id, w, p.name + '：' + label + 'が ' + fmtDur(tot) + '（週40時間まで）', wd);
         if (p.kind !== 'monthly' && st.partWeekMin && tot > st.partWeekMin) add('reason', 'partWeek', p.id, w, p.name + '：' + label + 'が ' + fmtDur(tot) + '（週' + fmtDur(st.partWeekMin) + 'まで）', wd);
-        else if (p.kind !== 'monthly' && st.partWeekMin && st.closeMarginMin) {
+        else if (p.kind !== 'monthly' && st.insureWeekMin && st.closeMarginMin) {
           var closes = ws.filter(function (s) { return s.end >= st.closeStartMin; });
           var worst = tot + closes.length * st.closeMarginMin;
-          if (closes.length && worst > st.partWeekMin) add('warn', 'closeMargin', p.id, w, p.name + '：' + label + 'は予定 ' + fmtDur(tot) + 'ですが、締めが' + st.closeMarginMin + '分ずつ延びると ' + fmtDur(worst) + '（週' + fmtDur(st.partWeekMin) + 'まで）', closes.map(function (s) { return s.date; }));
+          if (closes.length && worst >= st.insureWeekMin) add('warn', 'closeMargin', p.id, w, p.name + '：' + label + 'は予定 ' + fmtDur(tot) + 'ですが、締めが' + st.closeMarginMin + '分ずつ延びると ' + fmtDur(worst) + '（社会保険の線の週' + fmtDur(st.insureWeekMin) + 'に届きます）', closes.map(function (s) { return s.date; }));
         }
         if (p.kind !== 'monthly') st.types.forEach(function (ty) { // 型の回数はアルバイトだけ（2026-12-25 上村さん「月給の人は外す」）
           if (!ty.maxPerWeek) return;

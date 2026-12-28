@@ -77,12 +77,18 @@
   function boot() {
     var qs = new URLSearchParams(location.search);
     var cfg = window.OAK_SHIFT_CONFIG || {};
-    if (qs.get('local') === '1') {
+    if (window.OakFixDemo) {                     // 「打刻・実績」の見本（tools/build-fix-demo.py で作る1枚のページだけ）
+      S.api = window.OakFixDemo.api; S.local = true;
+    } else if (qs.get('local') === '1') {
       S.api = new A.LocalApi(); S.local = true;
     } else {
       // 鍵はリンクの「#k=」で受け取る（# のあとはサーバーに送られない）。前の形の「?k=」も読む
       var hs = new URLSearchParams(String(location.hash || '').replace(/^#/, ''));
       var key = hs.get('k') || qs.get('k');
+      // 打刻を直す人のリンクには「f=」も付いている（その人の端末だけに残る）
+      var fk = hs.get('f');
+      if (fk) { try { localStorage.setItem('oakFixKey', fk); } catch (e0) { /* 続ける */ } S.fixKey = fk; hs.delete('f'); }
+      else { try { S.fixKey = localStorage.getItem('oakFixKey') || ''; } catch (e3) { S.fixKey = ''; } }
       if (key) {
         try { localStorage.setItem('oakShiftKey', key); } catch (e) { /* 保存できなくても続ける */ }
         qs.delete('k'); hs.delete('k');
@@ -96,10 +102,11 @@
       S.api = new A.RemoteApi(cfg.apiUrl, key);
     }
     $('app').hidden = false;
-    S.period = A.defaultPeriod();
+    S.period = window.OakFixDemo ? window.OakFixDemo.period : A.defaultPeriod();
     S.dates = R.periodDates(S.period);
     bindEvents();
-    load();
+    if (window.OakFixDemo) S.view = 'final';
+    load().then(function () { if (window.OakFixDemo) openPunchDialog(); });
   }
 
   /* ================= 4 読み込み・判定 ================= */
@@ -1162,23 +1169,24 @@
 
 
   /* ---- 8c 打刻・実績（店の端末で押した打刻を見て、理由つきで直す） ---- */
-  var PF = { data: null, only: true, edit: null, conflict: null, busy: false };
+  var PF = { data: null, only: true, edit: null, conflict: null, busy: false, ask: null };
   var PF_MODE = [['punch', '打刻どおり'], ['plan', '予定どおり'], ['manual', '時刻を入れる'], ['absent', '休み']];
   var PF_COL = { K: '名前', Q: '出勤予定の始め', T: '出勤予定の終わり', V: '実績の始め', Y: '実績の終わり' };
 
-  function pfBy() { var el = $('pfBy'); var v = el ? el.value.trim() : ''; if (v) { try { localStorage.setItem('oakFixer', v); } catch (e) { /* 続ける */ } } return v; }
-  function pfSavedBy() { try { return localStorage.getItem('oakFixer') || ''; } catch (e) { return ''; } }
+  // 直せるのは「打刻を直す人のリンク」で開いた端末だけ（決めるのはサーバー。ここはボタンを出すかどうか）
+  function pfCan() { return !!(PF.data && PF.data.fixer && PF.data.fixer.can); }
+  function pfParams(o) { return Object.assign({ store: S.store }, S.fixKey ? { f: S.fixKey } : {}, o); }
 
   function openPunchDialog() {
     closeEditor(false);
-    PF.data = null; PF.edit = null; PF.conflict = null;
+    PF.data = null; PF.edit = null; PF.conflict = null; PF.ask = null;
     S.punchOpen = true;
     openModal('<div class="modal-box wide punch"><h2>打刻・実績</h2><p class="note">読み込んでいます…</p></div>');
     loadPunch();
   }
   function loadPunch() {
     var store = S.store, period = S.period;
-    return S.api.punchList({ store: store, period: period }).then(function (d) {
+    return S.api.punchList(pfParams({ store: store, period: period })).then(function (d) {
       if (!S.punchOpen || store !== S.store || period !== S.period) return;
       PF.data = d; renderPunch();
     }, function (e) {
@@ -1190,9 +1198,10 @@
 
   function pfPunchText(p) {
     var a = p.in ? '出 ' + fmt(p.in.min) : '出 —';
-    var b = p.out ? '退 ' + fmt(p.out.min) : (p.closeout ? '退 ' + fmt(p.closeout.min) + '（締め）' : '退 —');
+    var b = p.out ? '退 ' + fmt(p.out.min) : (p.closeout ? '退 ' + fmt(p.closeout.min) + '（自動）' : '退 —');
     if (p.attend && !p.in && !p.out) a = p.attend.kind === 'present' ? '打刻なし（来た）' : '打刻なし（休み）';
-    return p.attend && !p.in && !p.out ? a : a + ' ／ ' + b;
+    var br = (p.breaks || []).map(function (x) { return '休 ' + fmt(x.start) + '〜' + (x.end === null ? '—' : fmt(x.end)); }).join('、');
+    return p.attend && !p.in && !p.out ? a : a + (br ? ' ／ ' + br : '') + ' ／ ' + b;
   }
   function pfActText(p) {
     var a = p.act;
@@ -1201,9 +1210,12 @@
     if (a.state === 'none') return '—';
     return (a.start === null ? '—' : fmt(a.start)) + '〜' + (a.end === null ? '—' : fmt(a.end));
   }
+  // 今日のまだ何も押していない人は、これから来る人（押し忘れの印にしない）
+  function pfYet(day, p) { return day === PF.data.today && p.act.state === 'pending' && !p.in && !p.out && !p.fix; }
   function pfNeedsLook(p) { return p.act.flags.length || p.memos.length || p.fix || p.act.state !== 'work'; }
   function pfCloseChip(d) {
     var c = d.close;
+    if (!c && d.day === PF.data.today) return '<span class="chip">今日・まだ締めていません</span>';
     if (!c) return '<span class="chip pf-ng">まだ締めていません</span>';
     if (!c.ok) return '<span class="chip pf-ng">日報に入れられませんでした</span>';
     if (c.afterClose) return '<span class="chip pf-warn">締めたあとに押した記録あり</span>';
@@ -1213,30 +1225,32 @@
   function renderPunch() {
     var d = PF.data, keep = $('modal').scrollTop;
     var h = '<div class="modal-box wide punch"><h2>打刻・実績（' + esc(STORE_NAME[S.store]) + ' ' + esc(periodLabel(S.period)) + '）</h2>' +
-      '<p class="note">店の端末で押した打刻です。給与に使う時刻（日報に入る時刻）は予定の時刻です。予定とずれた人は理由を確かめて「直す」で打刻どおりにできます。直した記録は名前と理由つきで残り、締めたあとの日は日報も直します。</p>' +
-      '<div class="pf-top"><label>直す人の名前 <input id="pfBy" type="text" maxlength="40" value="' + esc(pfSavedBy()) + '" placeholder="例：店長"></label>' +
+      '<p class="note">お店の端末で押した打刻です。' + (pfCan() ? '本当の時刻と違う所を「直す」から直します。直した人の名前と理由が残り、締めたあとの日は日報も一緒に直ります。' : '') + '休憩は押した時刻の記録で、給与から引くのはシフトの予定の休憩です。</p>' +
+      '<div class="pf-top"><span class="pf-who">' + (pfCan() ? '直す人：<b>' + esc(d.fixer.name) + '</b> さん' : '見るだけの画面です。' + (d.fixer && d.fixer.name ? '直せるのは ' + esc(d.fixer.name) + ' さんだけです' : '直す人はまだ決まっていません')) + '</span>' +
       '<label class="pf-only"><input type="checkbox" id="pfOnly"' + (PF.only ? ' checked' : '') + '> 印・メモ・直しのある人だけ</label>' +
       '<button type="button" data-act="pfReload">読み込み直す</button></div>';
     var days = d.days.slice().reverse().filter(function (x) { return x.people.length || x.close; });
     if (!days.length) h += '<p class="note">この期間の今日までに、確定シフトも打刻もありません。</p>';
     days.forEach(function (day) {
-      var ppl = PF.only ? day.people.filter(pfNeedsLook) : day.people;
+      var ppl = PF.only ? day.people.filter(function (p) { return pfYet(day.day, p) ? p.memos.length : pfNeedsLook(p); }) : day.people;
       h += '<div class="pf-day"><div class="pf-dayh"><b>' + esc(dayLabel(day.day)) + '</b> ' + pfCloseChip(day) +
         (day.confirmed ? '' : ' <span class="chip pf-warn">シフト未確定</span>') + '<span class="spacer"></span>' +
-        (!day.close || !day.close.ok || day.close.afterClose ? '<button type="button" data-act="pfClose" data-day="' + day.day + '">この日を締める</button>' : '') +
-        (day.close ? '<button type="button" data-act="pfNippo" data-day="' + day.day + '">日報に入れ直す</button>' : '') + '</div>';
+        (pfCan() && (!day.close || !day.close.ok || day.close.afterClose) ? '<button type="button" data-act="pfClose" data-day="' + day.day + '">この日を締める</button>' : '') +
+        (pfCan() && day.close ? '<button type="button" data-act="pfNippo" data-day="' + day.day + '">日報に入れ直す</button>' : '') + '</div>';
+      if (PF.ask === day.day && pfCan()) h += '<div class="pf-msg pf-ask">' + (day.day === d.today ? '<b>今日はまだ営業中かもしれません。</b>' : '') + 'この日を締めて、日報に入れます。退勤を押していない人は、予定の終わりの時刻で退勤になります。' +
+        '<div><button type="button" class="primary" data-act="pfCloseYes" data-day="' + day.day + '">締める</button> <button type="button" data-act="pfCloseNo">やめる</button></div></div>';
       if (day.close && !day.close.ok) h += '<div class="pf-msg bad">' + esc(day.close.text) + '</div>';
       if (!ppl.length) { h += '<div class="pf-msg">' + (day.people.length ? '印のある人はいません（' + day.people.length + '人）' : '予定も打刻もありません') + '</div></div>'; return; }
       h += '<table class="pf-table"><thead><tr><th>名前</th><th>予定</th><th>打刻</th><th>日報に入る時刻</th><th>印・メモ・直し</th><th></th></tr></thead><tbody>';
       ppl.forEach(function (p) {
-        var notes = p.act.flags.map(function (f) { return '<div class="pf-flag">' + esc(f) + '</div>'; }).join('') +
+        var yet = pfYet(day.day, p), notes = (yet ? [] : p.act.flags).map(function (f) { return '<div class="pf-flag">' + esc(f) + '</div>'; }).join('') +
           p.memos.map(function (m) { return '<div class="pf-memo">メモ（' + esc(fmtJst(m.at)) + '）：' + esc(m.text) + '</div>'; }).join('') +
           (p.fix ? '<div class="pf-fix">直し：' + esc((PF_MODE.filter(function (x) { return x[0] === p.fix.mode; })[0] || ['', ''])[1]) +
-            (p.fix.mode === 'manual' ? ' ' + fmt(p.fix.start) + '〜' + fmt(p.fix.end) : '') + '（' + esc(p.fix.by) + '・' + esc(fmtJst(p.fix.at)) + '：' + esc(p.fix.reason) + '）</div>' : '');
+            (p.fix.mode === 'manual' ? ' ' + fmt(p.fix.start) + '〜' + fmt(p.fix.end) : '') + '（' + esc(p.fix.by) + (p.fix.by === p.name ? '・本人の分' : '') + '・' + esc(fmtJst(p.fix.at)) + '：' + esc(p.fix.reason) + '）</div>' : '');
         var plan = p.plan ? fmt(p.plan.start) + '〜' + fmt(p.plan.end) : '予定なし';
-        h += '<tr' + (p.act.state === 'pending' ? ' class="pf-pend"' : '') + '><td>' + esc(p.name) + '</td><td>' + esc(plan) + '</td><td>' + esc(pfPunchText(p)) + '</td>' +
-          '<td><b>' + esc(pfActText(p)) + '</b></td><td>' + notes + '</td>' +
-          '<td><button type="button" data-act="pfEdit" data-day="' + day.day + '" data-s="' + esc(p.staffId) + '">直す</button></td></tr>';
+        h += '<tr' + (p.act.state === 'pending' && !yet ? ' class="pf-pend"' : '') + '><td class="pf-name">' + esc(p.name) + '</td><td data-l="予定">' + esc(plan) + '</td><td data-l="打刻">' + (yet ? 'まだ' : esc(pfPunchText(p))) + '</td>' +
+          '<td data-l="日報に入る時刻"><b>' + (yet ? '—' : esc(pfActText(p))) + '</b></td><td>' + notes + '</td>' +
+          '<td>' + (pfCan() ? '<button type="button" data-act="pfEdit" data-day="' + day.day + '" data-s="' + esc(p.staffId) + '">直す</button>' : '') + '</td></tr>';
         if (PF.edit && PF.edit.day === day.day && PF.edit.staffId === p.staffId) h += '<tr class="pf-edit"><td colspan="6">' + pfEditForm(p) + '</td></tr>';
       });
       h += '</tbody></table></div>';
@@ -1250,10 +1264,13 @@
     var e = PF.edit, h = '<div class="pf-form"><div class="pf-modes">';
     PF_MODE.forEach(function (m) {
       var dis = m[0] === 'plan' && !p.plan;
-      h += '<label><input type="radio" name="pfMode" value="' + m[0] + '"' + (e.mode === m[0] ? ' checked' : '') + (dis ? ' disabled' : '') + '> ' + m[1] + '</label>';
+      var sub = m[0] === 'plan' && p.plan ? '（' + fmt(p.plan.start) + '〜' + fmt(p.plan.end) + '）' : m[0] === 'punch' && (p.in || p.out) ? '（' + (p.in ? fmt(p.in.min) : '予定') + '〜' + (p.out ? fmt(p.out.min) : '予定') + '）' : '';
+      if (m[0] === 'punch' && !p.in && !p.out) dis = true;
+      h += '<label><input type="radio" name="pfMode" value="' + m[0] + '"' + (e.mode === m[0] ? ' checked' : '') + (dis ? ' disabled' : '') + '> ' + m[1] + sub + '</label>';
     });
-    h += '</div><div class="pf-row"><label>時刻（「時刻を入れる」のとき） <input id="pfRange" type="text" placeholder="20:30-29:40" value="' + esc(e.range || '') + '"></label></div>' +
-      '<div class="pf-row"><label>理由（必ず） <input id="pfReason" type="text" maxlength="200" value="' + esc(e.reason || '') + '" placeholder="例：お客さんが残っていて 29:40 まで締め作業"></label></div>';
+    h += '</div><div class="pf-row pf-times" id="pfTimes"' + (e.mode === 'manual' ? '' : ' hidden') + '><label>始め <input id="pfStart" type="text" placeholder="20:30" value="' + esc(e.start || '') + '"></label>' +
+      '<label>終わり <input id="pfEnd" type="text" placeholder="29:40" value="' + esc(e.end || '') + '"></label><span class="note">夜中の0時から先は 24:00、朝5時は 29:00 と書きます</span></div>' +
+      '<div class="pf-row"><label class="pf-why">理由（必ず） <input id="pfReason" type="text" maxlength="200" value="' + esc(e.reason || '') + '" placeholder="例：お客さんが残っていて 29:40 まで締め作業"></label></div>';
     if (PF.conflict) {
       h += '<div class="pf-msg bad">日報に手で書いてある値と違うため、次の所は変えていません。<ul>' +
         PF.conflict.map(function (c) { return '<li>' + esc(c.col) + '：日報は ' + esc(c.cur) + '、打刻からは ' + esc(c.want) + '</li>'; }).join('') +
@@ -1273,15 +1290,15 @@
     if (PF.busy) return;
     var e = PF.edit; if (!e) return;
     var sel = document.querySelector('input[name="pfMode"]:checked');
-    var by = pfBy(), reason = ($('pfReason') || {}).value || '', range = ($('pfRange') || {}).value || '';
-    e.reason = reason; e.range = range; e.mode = sel ? sel.value : '';
-    if (!by) { toast('直す人の名前を書いてください。', 'bad'); return; }
+    var reason = ($('pfReason') || {}).value || '';
+    e.start = ($('pfStart') || {}).value || ''; e.end = ($('pfEnd') || {}).value || '';
+    e.reason = reason; e.mode = sel ? sel.value : '';
     if (!e.mode) { toast('直し方を選んでください。', 'bad'); return; }
     if (!reason.trim()) { toast('理由を書いてください。', 'bad'); return; }
-    var params = { store: S.store, day: e.day, staffId: e.staffId, mode: e.mode, reason: reason, by: by };
+    var params = pfParams({ day: e.day, staffId: e.staffId, mode: e.mode, reason: reason });
     if (e.mode === 'manual') {
-      var r = R.parseRange(range);
-      if (!r) { toast('時刻は「20:30-29:40」の形で書いてください。', 'bad'); return; }
+      var r = e.start.trim() && e.end.trim() ? R.parseRange(e.start.trim() + '-' + e.end.trim()) : null;
+      if (!r) { toast('始めと終わりを「20:30」「29:40」の形で書いてください。', 'bad'); return; }
       params.start = r.start; params.end = r.end;
     }
     PF.busy = true;
@@ -1298,10 +1315,9 @@
   }
 
   function pfNippo(day, staffId, force) {
-    var by = pfBy(); if (!by) { toast('直す人の名前を書いてください。', 'bad'); return; }
     if (PF.busy) return;
     PF.busy = true;
-    var params = { store: S.store, day: day, by: by, force: !!force };
+    var params = pfParams({ day: day, force: !!force });
     if (staffId) params.staffId = staffId;
     S.api.punchNippo(params).then(function (res) {
       var n = res.nippo;
@@ -1316,11 +1332,10 @@
   }
 
   function pfCloseDay(day) {
-    var by = pfBy(); if (!by) { toast('直す人の名前を書いてください。', 'bad'); return; }
     if (PF.busy) return;
-    if (!window.confirm(dayLabel(day) + ' を締めて、日報に入れます。まだ退勤を押していない人は予定の終わりで退勤にします。よいですか？')) return;
+    PF.ask = null;
     PF.busy = true;
-    S.api.punchClose({ store: S.store, day: day, by: by }).then(function (res) {
+    S.api.punchClose(pfParams({ day: day })).then(function (res) {
       var n = res.nippo;
       var bad = n.ok && n.badName && n.badName.length ? '・日報の名前の選択肢に無い ' + n.badName.join('、') + '（選択肢に足してから「日報に入れ直す」）' : '';
       toast(n.ok ? '締めて、日報に入れました（' + n.people + '人' + (n.conflicts.length ? '・手書きと違う所 ' + n.conflicts.length + '件' : '') + bad + '）。' : '締めました。日報には入れられませんでした：' + n.error, n.ok && !bad ? 'ok' : 'bad', 10000);
@@ -1336,15 +1351,20 @@
     else if (a === 'pfEdit') {
       var p = pfFind(b.dataset.day, b.dataset.s);
       PF.conflict = null;
-      PF.edit = { day: b.dataset.day, staffId: b.dataset.s, mode: p && p.fix ? p.fix.mode : (p && (p.in || p.out) ? 'punch' : 'plan'), reason: '',
-        range: p && p.fix && p.fix.mode === 'manual' ? fmt(p.fix.start) + '-' + fmt(p.fix.end) : '' };
+      // 「時刻を入れる」には、いま日報に入る時刻を先に入れておく（上限で切った人の終わりは、押した時刻）
+      var a = p && p.act.state === 'work' ? p.act : null, pl = p && p.plan;
+      var s0 = a && a.start !== null ? a.start : pl ? pl.start : null, e0 = a && a.end !== null ? a.end : pl ? pl.end : null;
+      if (p && !p.fix && p.out && (e0 === null || p.out.min > e0)) e0 = p.out.min;
+      PF.edit = { day: b.dataset.day, staffId: b.dataset.s, mode: p && p.fix ? p.fix.mode : (a || !pl ? 'manual' : 'plan'), reason: '', start: s0 === null ? '' : fmt(s0), end: e0 === null ? '' : fmt(e0) };
       renderPunch();
     }
     else if (a === 'pfCancel') { PF.edit = null; PF.conflict = null; renderPunch(); }
     else if (a === 'pfSave') pfSave();
     else if (a === 'pfForce') { if (PF.edit) pfNippo(PF.edit.day, PF.edit.staffId, true); }
     else if (a === 'pfNippo') pfNippo(b.dataset.day, null, false);
-    else if (a === 'pfClose') pfCloseDay(b.dataset.day);
+    else if (a === 'pfClose') { PF.ask = b.dataset.day; renderPunch(); }
+    else if (a === 'pfCloseNo') { PF.ask = null; renderPunch(); }
+    else if (a === 'pfCloseYes') pfCloseDay(b.dataset.day);
   }
 
   function navigate(fn) {
@@ -1451,10 +1471,10 @@
       if (e.target && e.target.id === 'pfOnly') { PF.only = e.target.checked; renderPunch(); }
     });
     md.addEventListener('input', function (e) {
-      if (e.target && e.target.id === 'pfBy') pfBy();
       if (e.target && PF.edit && e.target.id === 'pfReason') PF.edit.reason = e.target.value;
-      if (e.target && PF.edit && e.target.id === 'pfRange') PF.edit.range = e.target.value;
-      if (e.target && PF.edit && e.target.name === 'pfMode') PF.edit.mode = e.target.value;
+      if (e.target && PF.edit && e.target.id === 'pfStart') PF.edit.start = e.target.value;
+      if (e.target && PF.edit && e.target.id === 'pfEnd') PF.edit.end = e.target.value;
+      if (e.target && PF.edit && e.target.name === 'pfMode') { PF.edit.mode = e.target.value; $('pfTimes').hidden = PF.edit.mode !== 'manual'; }
     });
     md.addEventListener('pointerdown', dvDragStart);
     md.addEventListener('pointermove', dvDragMove);
