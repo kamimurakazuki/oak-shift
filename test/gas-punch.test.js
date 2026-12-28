@@ -132,10 +132,10 @@ t('出勤：時刻はサーバーの時計。2回押すと止める。10分以�
   okv(dev({ action: 'pPunch', staffId: 'ik02', kind: 'in' }));
   at(2027, 1, 5, 14, 41);
   var v = okv(dev({ action: 'pView' }));
-  var kusano = v.today.people.filter(function (p) { return p.staffId === 'ik02'; })[0];
-  assert.strictEqual(kusano.in.min, 870);
-  assert.strictEqual(kusano.in.cancelable, false);   // 11分たったので取り消せない
-  var late = dev({ action: 'pCancel', recordId: kusano.in.id });
+  var hanako = v.today.people.filter(function (p) { return p.staffId === 'ik02'; })[0];
+  assert.strictEqual(hanako.in.min, 870);
+  assert.strictEqual(hanako.in.cancelable, false);   // 11分たったので取り消せない
+  var late = dev({ action: 'pCancel', recordId: hanako.in.id });
   assert.ok(/10分を過ぎた/.test(late.error));
 });
 

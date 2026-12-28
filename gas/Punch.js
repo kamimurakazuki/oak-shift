@@ -9,6 +9,7 @@
  *
  * 時刻はサーバーの時計で決める（端末の時計は使わない）。
  * 打刻のタブには足すだけ。消す・書き換えることはしない。
+ * 版：2026-12-28（早出は理由・自動の退勤・上限・直す人の鍵）
  */
 
 var PUNCH_KEY_PROP_ = { ikebukuro: 'PUNCH_KEY_ikebukuro', sannomiya: 'PUNCH_KEY_sannomiya' };
