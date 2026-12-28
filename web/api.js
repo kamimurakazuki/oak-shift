@@ -2,7 +2,7 @@
  * OAK シフト 保存先とのやり取り（画面と node の両方で使う）
  *   RemoteApi(url, key) : Google Apps Script の Web アプリに POST する
  *   LocalApi(opts)      : localStorage に保存する試用版（?local=1）。見本データだけ入る
- * どちらも同じメソッド：load / save / confirm / hopeTabs / importTab / staffSave（すべて Promise）
+ * どちらも同じメソッド：load / save / confirm / draft2Save / draft2Copy / draft2Swap / hopeTabs / importTab / staffSave（すべて Promise）
  * 失敗したときは Error に .code（'auth' 'conflict' 'blocked' 'bad' 'network'）が付く。blocked には .issues も付く。
  */
 (function (root, factory) {
@@ -81,7 +81,7 @@
       return res;
     });
   };
-  ['load', 'save', 'confirm', 'hopeTabs', 'importTab', 'staffSave', 'punchList', 'punchFix', 'punchClose', 'punchNippo'].forEach(function (a) {
+  ['load', 'save', 'confirm', 'draft2Save', 'draft2Copy', 'draft2Swap', 'hopeTabs', 'importTab', 'staffSave', 'punchList', 'punchFix', 'punchClose', 'punchNippo'].forEach(function (a) {
     RemoteApi.prototype[a] = function (params) { return this._call(a, params); };
   });
 
@@ -161,7 +161,8 @@
 
   LocalApi.prototype._info = function (db, store, period) {
     var p = db.periods[store + '|' + period];
-    return p ? clone(p) : { store: store, period: period, status: 'draft', rev: 0, confirmedAt: '', overrides: {}, hopeTab: '' };
+    var base = { store: store, period: period, status: 'draft', rev: 0, confirmedAt: '', overrides: {}, hopeTab: '', rev2: 0, overrides2: {} };
+    return p ? Object.assign(base, clone(p)) : base;   // 前に試したときの保存には rev2 が無いことがある
   };
   LocalApi.prototype._storeIds = function (db, store) {
     var m = {}; db.staff.forEach(function (p) { if (p.store === store) m[p.id] = true; }); return m;
@@ -190,11 +191,22 @@
       prevMonthMin[p.id] = total;
     });
     return {
-      staff: staff, shifts: shifts, final: db.finals[finalKey] ? clone(db.finals[finalKey]) : [],
+      staff: staff, shifts: shifts, shifts2: this._own2(db, store, period), final: db.finals[finalKey] ? clone(db.finals[finalKey]) : [],
       hopes: db.hopes[finalKey] ? clone(db.hopes[finalKey]) : [],
       periodInfo: this._info(db, store, period), prevMonthMin: prevMonthMin, settings: clone(DEMO_SETTINGS)
     };
   };
+
+  LocalApi.prototype._own2 = function (db, store, period) { return (db.drafts2 || []).filter(this._ownIn(db, store, period)); };
+  LocalApi.prototype._ownIn = function (db, store, period) {
+    var ids = this._storeIds(db, store), dates = this.R.periodDates(period);
+    return function (s) { return !!ids[s.staffId] && dates.indexOf(s.date) >= 0; };
+  };
+  function checkRev(have, base) {
+    if (have === base) return;
+    var e = new Error('ほかの画面で先に保存されました。'); e.code = 'conflict'; throw e;
+  }
+  function badError(text) { var e = new Error(text); e.code = 'bad'; return e; }
 
   LocalApi.prototype.load = function (p) {
     var self = this;
@@ -217,6 +229,53 @@
       db.periods[p.store + '|' + p.period] = info;
       self._write(db);
       return { ok: true, rev: info.rev };
+    });
+  };
+
+  /* 作成中2（別の案）。作成中1の rev・理由・確定の状態には触らない */
+  LocalApi.prototype.draft2Save = function (p) {
+    var self = this;
+    return Promise.resolve().then(function () {
+      var db = self._read(), info = self._info(db, p.store, p.period), own = self._ownIn(db, p.store, p.period);
+      checkRev(info.rev2, p.baseRev2);
+      db.drafts2 = (db.drafts2 || []).filter(function (s) { return !own(s); }).concat((p.shifts || []).filter(own).map(function (s) {
+        return { staffId: s.staffId, date: s.date, start: s.start, end: s.end, brk: s.brk || null, brkManual: !!s.brkManual, note: s.note || '' };
+      }));
+      info.rev2 += 1; info.overrides2 = clone(p.overrides || {});
+      db.periods[p.store + '|' + p.period] = info;
+      self._write(db);
+      return { ok: true, rev2: info.rev2 };
+    });
+  };
+  LocalApi.prototype.draft2Copy = function (p) {
+    var self = this;
+    return Promise.resolve().then(function () {
+      var db = self._read(), info = self._info(db, p.store, p.period), own = self._ownIn(db, p.store, p.period);
+      checkRev(info.rev2, p.baseRev2);
+      var src = db.drafts.filter(own);
+      if (!src.length) throw badError('作成中1にシフトがまだ入っていません。');
+      db.drafts2 = (db.drafts2 || []).filter(function (s) { return !own(s); }).concat(clone(src));
+      info.rev2 += 1; info.overrides2 = clone(info.overrides);
+      db.periods[p.store + '|' + p.period] = info;
+      self._write(db);
+      return { ok: true, rev2: info.rev2, count: src.length };
+    });
+  };
+  LocalApi.prototype.draft2Swap = function (p) {
+    var self = this;
+    return Promise.resolve().then(function () {
+      var db = self._read(), info = self._info(db, p.store, p.period), own = self._ownIn(db, p.store, p.period);
+      var not = function (s) { return !own(s); };
+      checkRev(info.rev, p.baseRev); checkRev(info.rev2, p.baseRev2);
+      var one = db.drafts.filter(own), two = (db.drafts2 || []).filter(own);
+      if (!two.length) throw badError('作成中2にシフトがまだ入っていません。');
+      db.drafts = db.drafts.filter(not).concat(two);
+      db.drafts2 = (db.drafts2 || []).filter(not).concat(one);
+      var o = info.overrides; info.overrides = info.overrides2; info.overrides2 = o;
+      info.rev += 1; info.rev2 += 1; info.status = 'draft';
+      db.periods[p.store + '|' + p.period] = info;
+      self._write(db);
+      return { ok: true, rev: info.rev, rev2: info.rev2, count: two.length };
     });
   };
 
@@ -270,23 +329,25 @@
         db.periods[key] = info; self._write(db);
         return { ok: true, hopes: clone(hopes), unknownNames: unknownNames };
       }
-      var added = 0, settings = R.DEFAULT_SETTINGS, newOnes = [];
+      var added = 0, settings = R.DEFAULT_SETTINGS;
+      var list = p.as === 'draft2' ? (db.drafts2 = db.drafts2 || []) : db.drafts;
       mine.forEach(function (st, i) {
         dates.forEach(function (d, di) {
           if ((di + i) % 6 !== 0) return;
-          if (db.drafts.some(function (s) { return s.staffId === st.id && s.date === d; })) return; // すでにある日は上書きしない
+          if (list.some(function (s) { return s.staffId === st.id && s.date === d; })) return; // すでにある日は上書きしない
           var ty = settings.types[2], tt = R.typeTimes(ty, st.store, d);
           var s = { staffId: st.id, date: d, start: tt.start, end: tt.end, brk: null, brkManual: false, note: '' };
-          db.drafts.push(s); newOnes.push(s); added++;
+          list.push(s); added++;
         });
       });
       dates.forEach(function (d) {
-        var day = db.drafts.filter(function (s) { return ids[s.staffId] && s.date === d; });
+        var day = list.filter(function (s) { return ids[s.staffId] && s.date === d; });
         R.placeBreaks(day, settings, p.store);
       });
-      info.rev += 1; db.periods[key] = info;
+      if (p.as === 'draft2') info.rev2 += 1; else info.rev += 1;
+      db.periods[key] = info;
       self._write(db);
-      return { ok: true, added: added, rev: info.rev, unknownNames: unknownNames };
+      return { ok: true, added: added, rev: info.rev, rev2: info.rev2, unknownNames: unknownNames };
     });
   };
 

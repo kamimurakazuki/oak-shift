@@ -11,7 +11,8 @@ var SCHEMA = {
   '設定': { headers: ['項目', '値'], text: [1, 2] },
   'スタッフ': { headers: ['id', '店舗', '名前', 'シフト表の名前', '区分', '8時間超OK', '並び順', '在籍'], text: [1, 2, 3, 4, 5] },
   'シフト': { headers: ['層', '店舗', '期間', '日付', 'staffId', '開始', '終了', '休憩開始', '休憩分', '休憩を手で動かした', 'メモ'], text: [1, 2, 3, 4, 5, 11] },
-  '期間': { headers: ['店舗', '期間', '状態', 'rev', '確定日時', '理由JSON', '希望タブ'], text: [1, 2, 3, 5, 6, 7] },
+  // 作成中2（別の案）の番号と理由は、作成中1のものと混ざらないように別の列に持つ
+  '期間': { headers: ['店舗', '期間', '状態', 'rev', '確定日時', '理由JSON', '希望タブ', '作成中2のrev', '作成中2の理由JSON'], text: [1, 2, 3, 5, 6, 7, 9] },
   '希望': { headers: ['店舗', '期間', 'staffId', '日付', '値JSON'], text: [1, 2, 3, 4, 5] },
   '履歴': { headers: ['日時', '操作', '店舗', '期間', '内容'], text: [1, 2, 3, 4, 5] },
   // 打刻：足すだけ（消さない・書き換えない）。取り消し・直しも新しい行
@@ -43,6 +44,13 @@ function ensureSheet_(name) {
   sh.getRange(1, 1, 1, def.headers.length).setValues([def.headers]);
   if (name === TAB.settings) writeBlock_(sh, name, 2, SETTING_ROWS_);
   return sh;
+}
+
+// 前からあるタブに、あとから足した列の見出しを入れる（見出しが空の所だけ。中身は変えない）
+function ensureHeaders_(name) {
+  var sh = ensureSheet_(name), heads = SCHEMA[name].headers;
+  var cur = sh.getRange(1, 1, 1, heads.length).getValues()[0];
+  heads.forEach(function (h, i) { if (cur[i] === '' || cur[i] === null) sh.getRange(1, i + 1, 1, 1).setValues([[h]]); });
 }
 
 function writeBlock_(sh, name, startRow, rows) {
@@ -262,16 +270,18 @@ function rowToPeriod_(r) {
   return {
     store: str_(r[0]), period: normPeriod_(r[1]), status: str_(r[2]) === 'final' ? 'final' : 'draft',
     rev: toNum_(r[3]), confirmedAt: isDate_(at) ? at.toISOString() : str_(at),
-    overrides: parseJson_(r[5], {}), hopeTab: str_(r[6])
+    overrides: parseJson_(r[5], {}), hopeTab: str_(r[6]),
+    rev2: toNum_(r[7]), overrides2: parseJson_(r[8], {})
   };
 }
 
 function periodToRow_(p) {
-  return [p.store, p.period, p.status, p.rev, p.confirmedAt || '', JSON.stringify(p.overrides || {}), p.hopeTab || ''];
+  return [p.store, p.period, p.status, p.rev, p.confirmedAt || '', JSON.stringify(p.overrides || {}), p.hopeTab || '',
+    p.rev2 || 0, JSON.stringify(p.overrides2 || {})];
 }
 
 function defaultPeriod_(store, period) {
-  return { store: store, period: period, status: 'draft', rev: 0, confirmedAt: '', overrides: {}, hopeTab: '' };
+  return { store: store, period: period, status: 'draft', rev: 0, confirmedAt: '', overrides: {}, hopeTab: '', rev2: 0, overrides2: {} };
 }
 
 function readPeriod_(store, period) {
@@ -307,6 +317,10 @@ function readHopes_(store, period) {
 
 /* ---------- load / confirm の共通の材料 ---------- */
 
+// 層：'draft'＝作成中1、'draft2'＝作成中2（別の案）、'final'＝確定。
+// 作成中2は画面で見比べるためだけのもの。確定・打刻・freee・前後の期間の時間の計算では使わない（どれも 'draft' か 'final' だけを読む）
+function isOwnRec_(x, layer, store, period) { return x.layer === layer && x.store === store && x.period === period; }
+
 function assemble_(store, period) {
   var ym = period.slice(0, 7), dates = OakRules.periodDates(period);
   var lo = OakRules.prevMonth(ym) + '-01', hi = OakRules.addDays(dates[dates.length - 1], 7);
@@ -319,6 +333,7 @@ function assemble_(store, period) {
     staff: staff,
     recs: recs,
     shifts: drafts.map(function (x) { return x.shift; }),
+    shifts2: recs.filter(function (x) { return isOwnRec_(x, 'draft2', store, period); }).map(function (x) { return x.shift; }),
     final: recs.filter(function (x) { return x.layer === 'final' && x.store === store && x.period === period; }).map(function (x) { return x.shift; }),
     info: info,
     prevMonthMin: prevMonthMin_(staff, recs, ym)
@@ -345,7 +360,7 @@ function actionLoad_(req) {
   var store = reqStore_(req), period = reqPeriod_(req);
   var a = assemble_(store, period);
   return {
-    staff: a.staff, shifts: a.shifts, final: a.final, hopes: readHopes_(store, period),
+    staff: a.staff, shifts: a.shifts, shifts2: a.shifts2, final: a.final, hopes: readHopes_(store, period),
     periodInfo: a.info, prevMonthMin: a.prevMonthMin, settings: settingsOverride_()
   };
 }
@@ -365,6 +380,84 @@ function actionSave_(req) {
     info.overrides = overrides;
     writePeriod_(info);
     return { rev: info.rev };
+  });
+}
+
+/* ---------- 作成中2（別の案） ---------- */
+// 操作の名前を作成中1と分けてある：前の版の Google 側に届いても「知らない操作」で止まり、作成中1が上書きされない
+
+function reqRev2_(req) {
+  var n = req.baseRev2;
+  if (typeof n !== 'number' || n !== Math.floor(n) || n < 0) throw new AppError('baseRev2 が正しくありません。', 'bad');
+  return n;
+}
+
+function checkRev_(have, base) {
+  if (have !== base) throw new AppError('ほかの画面で先に保存されました。読み込み直してください。', 'conflict');
+}
+
+// 作成中2だけを保存する。状態・確定・作成中1の rev と理由には触らない
+function actionDraft2Save_(req) {
+  var store = reqStore_(req), period = reqPeriod_(req), baseRev2 = reqRev2_(req);
+  var shifts = validateShifts_(req.shifts, period);
+  var overrides = cleanOverrides_(req.overrides);
+  return withLock_(function () {
+    var info = readPeriod_(store, period);
+    checkRev_(info.rev2, baseRev2);
+    var keep = readShiftRecs_().filter(function (x) { return !isOwnRec_(x, 'draft2', store, period); });
+    var added = shifts.map(function (s) { return { layer: 'draft2', store: store, period: period, shift: s }; });
+    replaceRows_(TAB.shift, recsToRows_(keep.concat(added)));
+    info.rev2 += 1;
+    info.overrides2 = overrides;
+    ensureHeaders_(TAB.period);
+    writePeriod_(info);
+    return { rev2: info.rev2 };
+  });
+}
+
+// 作成中1を作成中2へ写す（作成中2の前の中身は入れ替わる。作成中1は変わらない）
+function actionDraft2Copy_(req) {
+  var store = reqStore_(req), period = reqPeriod_(req), baseRev2 = reqRev2_(req);
+  return withLock_(function () {
+    var info = readPeriod_(store, period);
+    checkRev_(info.rev2, baseRev2);
+    var recs = readShiftRecs_();
+    var src = recs.filter(function (x) { return isOwnRec_(x, 'draft', store, period); });
+    if (!src.length) throw new AppError('作成中1にシフトがまだ入っていません。', 'bad');
+    var keep = recs.filter(function (x) { return !isOwnRec_(x, 'draft2', store, period); });
+    var copies = src.map(function (x) { return { layer: 'draft2', store: store, period: period, shift: x.shift }; });
+    replaceRows_(TAB.shift, recsToRows_(keep.concat(copies)));
+    info.rev2 += 1;
+    info.overrides2 = info.overrides;
+    ensureHeaders_(TAB.period);
+    writePeriod_(info);
+    appendLog_('作成中2へコピー', store, period, copies.length + '件');
+    return { rev2: info.rev2, count: copies.length };
+  });
+}
+
+// 作成中1と作成中2の中身を入れ替える（どちらも消えない。もう一度やると元に戻る）。確定の内容は変わらない
+function actionDraft2Swap_(req) {
+  var store = reqStore_(req), period = reqPeriod_(req), baseRev = reqRev_(req), baseRev2 = reqRev2_(req);
+  return withLock_(function () {
+    var info = readPeriod_(store, period);
+    checkRev_(info.rev, baseRev);
+    checkRev_(info.rev2, baseRev2);
+    var recs = readShiftRecs_(), n = 0;
+    recs.forEach(function (x) {
+      if (isOwnRec_(x, 'draft', store, period)) x.layer = 'draft2';
+      else if (isOwnRec_(x, 'draft2', store, period)) { x.layer = 'draft'; n++; }
+    });
+    if (!n) throw new AppError('作成中2にシフトがまだ入っていません。', 'bad');
+    replaceRows_(TAB.shift, recsToRows_(recs));
+    var o = info.overrides;
+    info.overrides = info.overrides2; info.overrides2 = o;
+    info.rev += 1; info.rev2 += 1;
+    info.status = 'draft';
+    ensureHeaders_(TAB.period);
+    writePeriod_(info);
+    appendLog_('作成中1と2の入れ替え', store, period, '作成中1が' + n + '件に');
+    return { rev: info.rev, rev2: info.rev2, count: n };
   });
 }
 

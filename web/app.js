@@ -55,7 +55,9 @@
   /* ================= 2 状態 ================= */
   var S = {
     api: null, local: false,
-    store: 'ikebukuro', period: '', view: 'draft',
+    store: 'ikebukuro', period: '', view: 'draft',   // 'draft'＝作成中1 ／ 'draft2'＝作成中2（別の案） ／ 'final'＝確定
+    // S.shifts・S.overrides・S.baseRev には、いま画面で触っている方（draftNo）だけを入れ、もう片方は alt に置く
+    draftNo: 1, alt: null, has2: false, busy: false,
     staff: [], allStaff: [], shifts: [], final: [], hopes: [],
     info: { rev: 0, status: 'draft', overrides: {}, confirmedAt: '' },
     prevMonthMin: {}, settings: null, overrides: {}, baseRev: 0,
@@ -131,7 +133,7 @@
     return list.filter(function (s) { return ids[s.staffId] && S.dates.indexOf(s.date) >= 0; });
   }
   function shiftsForView() {
-    if (S.view === 'draft') return S.shifts;
+    if (isDraft()) return S.shifts;
     var ids = storeIds(), dates = S.dates;
     return S.shifts.filter(function (s) { return !(ids[s.staffId] && dates.indexOf(s.date) >= 0); }).concat(S.final);
   }
@@ -142,13 +144,95 @@
     });
   }
   function shiftSig(s) { return s.staffId + '|' + s.date + '|' + s.start + '|' + s.end + '|' + (s.brk ? s.brk.start + '-' + s.brk.len : ''); }
+  function isDraft() { return S.view !== 'final'; }
+  // 作成中1の中身（作成中2を開いているときも作成中1を返す）
+  function draft1Own() { return S.draftNo === 1 ? periodStoreShifts(S.shifts) : S.alt.shifts; }
+  // 確定と比べるのはいつも作成中1（確定は作成中1からしか行わないため）
   function draftDiffersFromFinal() {
-    if (S.info.status !== 'final') return false;
-    var a = periodStoreShifts(S.shifts).map(shiftSig).sort().join(';');
+    if (S.info.status !== 'final' && !S.final.length) return false;
+    var a = periodStoreShifts(draft1Own()).map(shiftSig).sort().join(';');
     var b = periodStoreShifts(S.final).map(shiftSig).sort().join(';');
     return a !== b;
   }
-  function canEdit() { return S.view === 'draft' && !S.conflict && !S.loading && !S.loadError; }
+  function canEdit() { return isDraft() && !S.conflict && !S.loading && !S.loadError && !S.busy; }
+
+  /* ---- 作成中1と作成中2 ---- */
+  function normShift(s) {
+    return { staffId: s.staffId, date: s.date, start: s.start, end: s.end, brk: s.brk || null, brkManual: !!s.brkManual, note: s.note || '' };
+  }
+  // 触っている方と、しまってある方を入れ替えて画面に出す（前後の期間のシフトはどちらでも同じものを使う）
+  function swapActive() {
+    var other = {}, own = [], others = [], cur;
+    S.staff.forEach(function (p) { if (p.store !== S.store) other[p.id] = true; });
+    S.shifts.forEach(function (s) { (!other[s.staffId] && S.dates.indexOf(s.date) >= 0 ? own : others).push(s); });
+    cur = { shifts: own, rev: S.baseRev, overrides: S.overrides };
+    S.shifts = others.concat(S.alt.shifts); S.baseRev = S.alt.rev; S.overrides = S.alt.overrides;
+    S.alt = cur; S.draftNo = S.draftNo === 1 ? 2 : 1;
+  }
+  // 取り込んだばかりのシフトなど、休憩がまだ入っていない日は休憩を入れる（入れたら true）
+  function fillBreaks() {
+    var need = {};
+    periodStoreShifts(S.shifts).forEach(function (s) {
+      if (!s.brk && R.breakFor(s, S.store, S.settings) > 0) need[s.date] = true;
+    });
+    Object.keys(need).forEach(placeDay);
+    return Object.keys(need).length > 0;
+  }
+  // 表示を切り替える。作成中1と2をまたぐときは、先に保存し終えてから中身を入れ替える
+  function setView(v) {
+    if (S.busy || v === S.view) return;
+    var no = v === 'draft2' ? 2 : 1;
+    closeEditor(false);
+    // 読み込みの途中や失敗のときは表示だけ変える（読み込みが終わったところで中身をそろえる）
+    if (S.loading || S.loadError || no === S.draftNo || !S.alt) { S.view = v; S.hl = ''; renderAll(); return; }
+    if (S.conflict) { toast('先に読み込み直してください。', 'err'); return; }
+    var seq = S.loadSeq;
+    flushSave().then(function (ok) {
+      if (seq !== S.loadSeq) return;                 // 待つ間に店や期間が変わった
+      if (!ok) { toast(S.conflict ? '先に読み込み直してください。' : '保存できていないため、切り替えられません。', 'err'); return; }
+      if (S.dirty || S.saveChain) { setView(v); return; } // 待つ間に直した分も保存してから
+      if (no === S.draftNo) return;
+      swapActive(); S.view = v; S.hl = '';
+      var filled = fillBreaks();
+      reindex(); recheck(); setStatus(''); renderAll();
+      if (filled && canEdit()) scheduleSave();
+    });
+  }
+  // コピーと入れ替えの共通：保存し終えてから Google 側で行い、読み込み直す
+  function runDraft2(call, after) {
+    if (S.busy || !canEdit()) return;
+    S.busy = true; closeEditor(false); renderAll();
+    var seq = S.loadSeq;
+    flushSave().then(function (ok) {
+      if (!ok) throw new Error(S.conflict ? '先に読み込み直してください。' : '保存できていないため、できませんでした。');
+      if (seq !== S.loadSeq) throw new Error('店や期間が変わったため、やめました。');
+      return call();
+    }).then(function (res) {
+      S.busy = false;
+      var msg = after(res);
+      return load().then(function () { if (!S.loadError) toast(msg, 'ok', 5000); });
+    }).catch(function (e) {
+      S.busy = false;
+      if (e.code === 'conflict') S.conflict = true;
+      toast(e.message || 'うまくいきませんでした。', 'err', 5000);
+      renderAll();
+    });
+  }
+  function copyDraft1() {
+    if (S.view !== 'draft2' || !canEdit()) return;
+    var n1 = periodStoreShifts(draft1Own()).length, n2 = periodStoreShifts(S.shifts).length;
+    if (!n1) { toast('作成中1にシフトがまだ入っていません。', 'err'); return; }
+    if (n2 && !window.confirm('作成中2に今入っている' + n2 + '件は消えて、作成中1（' + n1 + '件）と同じ内容になります。よろしいですか？')) return;
+    runDraft2(function () { return S.api.draft2Copy({ store: S.store, period: S.period, baseRev2: S.baseRev }); },
+      function (res) { return '作成中1をコピーしました（' + res.count + '件）'; });
+  }
+  function swapDrafts() {
+    if (S.view !== 'draft2' || !canEdit()) return;
+    if (!periodStoreShifts(S.shifts).length) { toast('作成中2にシフトがまだ入っていません。', 'err'); return; }
+    if (!window.confirm('作成中1と作成中2の中身を入れ替えます。どちらの内容も消えません。もう一度入れ替えると元に戻ります。よろしいですか？')) return;
+    runDraft2(function () { return S.api.draft2Swap({ store: S.store, period: S.period, baseRev: S.alt.rev, baseRev2: S.baseRev }); },
+      function () { S.view = 'draft'; return '入れ替えました。作成中1が、さっきまでの作成中2の内容です'; });
+  }
 
   function load() {
     var seq = ++S.loadSeq;
@@ -162,9 +246,7 @@
       var keepInactive = S.allStaff.filter(function (p) { return !known[p.id] && p.active === false; });
       S.staff = res.staff || [];
       S.allStaff = S.staff.concat(keepInactive);
-      S.shifts = (res.shifts || []).map(function (s) {
-        return { staffId: s.staffId, date: s.date, start: s.start, end: s.end, brk: s.brk || null, brkManual: !!s.brkManual, note: s.note || '' };
-      });
+      S.shifts = (res.shifts || []).map(normShift);
       var fin = res.final;
       if (fin && !Array.isArray(fin)) fin = fin.shifts;
       S.final = fin || [];
@@ -177,14 +259,14 @@
       S.dates = R.periodDates(S.period);
       S.conflict = false; S.dirty = false; S.saveState = '';
       S.loading = false;
-      // 取り込んだばかりのシフトなど、休憩がまだ入っていない日は休憩を入れて保存する
-      var ids = storeIds(), need = {};
-      S.shifts.forEach(function (s) {
-        if (ids[s.staffId] && S.dates.indexOf(s.date) >= 0 && !s.brk && R.breakFor(s, S.store, S.settings) > 0) need[s.date] = true;
-      });
-      Object.keys(need).forEach(placeDay);
+      // 作成中2。Google 側がまだ古い版なら shifts2 が無いので、作成中2のタブを出さない
+      S.has2 = Array.isArray(res.shifts2);
+      S.draftNo = 1;
+      S.alt = { shifts: (res.shifts2 || []).map(normShift), rev: S.info.rev2 || 0, overrides: Object.assign({}, S.info.overrides2 || {}) };
+      if (S.view === 'draft2') { if (S.has2) swapActive(); else S.view = 'draft'; }
+      var filled = fillBreaks();
       reindex(); recheck(); renderAll();
-      if (Object.keys(need).length && canEdit()) scheduleSave();
+      if (filled && canEdit()) scheduleSave();
     }, function (e) {
       if (seq !== S.loadSeq) return;
       S.loading = false;
@@ -202,17 +284,21 @@
 
   function renderTop() {
     Array.prototype.forEach.call($('storeSeg').children, function (b) { b.classList.toggle('on', b.dataset.store === S.store); });
-    Array.prototype.forEach.call($('viewSeg').children, function (b) { b.classList.toggle('on', b.dataset.view === S.view); });
+    Array.prototype.forEach.call($('viewSeg').children, function (b) {
+      b.classList.toggle('on', b.dataset.view === S.view);
+      if (b.dataset.view === 'draft2') b.hidden = !S.has2;
+    });
     $('periodLabel').textContent = periodLabel(S.period);
     var ready = !S.loading && !S.loadError && S.settings;
     var btn = $('btnConfirm');
     var n = S.check.blockingCount;
     var equalFinal = S.info.status === 'final' && !draftDiffersFromFinal();
-    if (equalFinal && n === 0) { btn.textContent = '確定済み'; btn.disabled = true; }
+    if (S.view === 'draft2') { btn.textContent = '確定は作成中1から'; btn.disabled = true; }
+    else if (equalFinal && n === 0) { btn.textContent = '確定済み'; btn.disabled = true; }
     else if (n > 0) { btn.textContent = '確定する（あと' + n + '件）'; btn.disabled = true; }
     else { btn.textContent = '確定する'; btn.disabled = !ready || S.conflict; }
-    if (!ready) btn.disabled = true;
-    $('btnHope').disabled = !ready || S.view !== 'draft' || S.conflict;
+    if (!ready || S.busy) btn.disabled = true;
+    $('btnHope').disabled = !ready || !isDraft() || S.conflict || S.busy;
     $('btnStaff').disabled = !ready;
     $('btnCopy').disabled = !ready;
     $('btnImage').disabled = !ready;
@@ -242,7 +328,14 @@
       cls += ' danger';
       html = '<span>' + esc(S.loadError) + '</span><button type="button" data-act="reload">もう一度読み込む</button>';
     } else if (!S.loading && S.view === 'draft' && draftDiffersFromFinal()) {
-      html = '<span>確定のあとに作成中を直しています。確定し直すまで、確定の内容は前のままです。</span>';
+      html = '<span>作成中1の内容が、確定と違っています。確定し直すまで、確定の内容は前のままです。</span>';
+    } else if (!S.loading && S.view === 'draft2') {
+      cls += ' info';
+      var n2 = periodStoreShifts(S.shifts).length, off = S.busy ? ' disabled' : '';
+      html = '<span>' + (n2 ? '別の案です。直しても作成中1は変わりません。確定するときは、作成中1と入れ替えます。'
+        : '作成中2はまだ空です。作成中1をコピーすると、同じ内容から別の案を作れます。') + '</span>' +
+        '<button type="button" data-act="copy1"' + off + '>作成中1をコピー</button>' +
+        (n2 ? '<button type="button" data-act="swap12"' + off + '>作成中1と入れ替える</button>' : '');
     }
     b.className = cls; b.innerHTML = html; b.hidden = !html;
   }
@@ -280,7 +373,7 @@
     shifts.forEach(function (s) { if (ids[s.staffId]) count[s.date] = (count[s.date] || 0) + 1; });
 
     var cellLv = {}, rowLv = {}, coverDays = {};
-    if (S.view === 'draft') {
+    if (isDraft()) {
       S.check.issues.forEach(function (is) {
         if (is.level === 'reason' && is.overridden) return;
         if (is.staffId === 'store') { dates.forEach(function (d) { if (is.dates.indexOf(d) >= 0) coverDays[d] = true; }); return; }
@@ -317,7 +410,7 @@
         var cls = 'cell' + (we ? ' we' : '') + (cellLv[key] ? ' ' + LV_CLASS[cellLv[key]] : '');
         var inner = '';
         if (s) inner = cellHtml(s);
-        else if (S.view === 'draft' && S.hopeIdx[key] !== undefined) {
+        else if (isDraft() && S.hopeIdx[key] !== undefined) {
           var hv = S.hopeIdx[key];
           if (hv === 'x') { cls += ' nohope'; inner = '×'; }
           else {
@@ -364,7 +457,8 @@
     var by = { block: [], reason: [], warn: [] };
     S.check.issues.forEach(function (is) { by[is.level].push(is); });
     var h = '';
-    h += '<div class="ok-msg" id="okMsg"' + (S.check.canConfirm ? '' : ' hidden') + '>確定できます</div>';
+    var empty2 = S.view === 'draft2' && !periodStoreShifts(S.shifts).length;
+    h += '<div class="ok-msg" id="okMsg"' + (S.check.canConfirm && !empty2 ? '' : ' hidden') + '>' + (S.view === 'draft2' ? 'ルールに合っています' : '確定できます') + '</div>';
     GROUPS.forEach(function (g) {
       var list = by[g.level];
       if (!list.length) return;
@@ -615,15 +709,16 @@
     if (S.saveChain) return S.saveChain.then(function () { return S.dirty ? flushSave() : !S.conflict && S.saveState !== 'error'; });
     if (!S.dirty) return Promise.resolve(true);
     S.dirty = false; setStatus('saving');
+    var two = S.draftNo === 2;
     var payload = {
-      store: S.store, period: S.period, baseRev: S.baseRev,
-      shifts: periodStoreShifts(S.shifts).map(function (s) {
-        return { staffId: s.staffId, date: s.date, start: s.start, end: s.end, brk: s.brk, brkManual: !!s.brkManual, note: s.note || '' };
-      }),
+      store: S.store, period: S.period,
+      shifts: periodStoreShifts(S.shifts).map(normShift),
       overrides: Object.assign({}, S.overrides)
     };
-    var p = S.api.save(payload).then(function (res) {
-      S.baseRev = res.rev; S.info.rev = res.rev;
+    payload[two ? 'baseRev2' : 'baseRev'] = S.baseRev;
+    var p = (two ? S.api.draft2Save(payload) : S.api.save(payload)).then(function (res) {
+      if (two) S.baseRev = S.info.rev2 = res.rev2;
+      else S.baseRev = S.info.rev = res.rev;
       setStatus(S.dirty ? 'pending' : 'saved');
       return true;
     }, function (e) {
@@ -636,7 +731,7 @@
   }
 
   function doConfirm() {
-    if (!S.check.canConfirm || S.conflict) return;
+    if (S.draftNo !== 1 || !S.check.canConfirm || S.conflict || S.busy) return;   // 確定は作成中1からだけ
     $('btnConfirm').disabled = true;
     flushSave().then(function (ok) {
       if (!ok) { toast(S.conflict ? '先に読み込み直してください。' : '保存できなかったため、確定できませんでした。', 'err'); renderTop(); return; }
@@ -658,7 +753,7 @@
     var byDate = {};
     list.forEach(function (s) { (byDate[s.date] = byDate[s.date] || []).push(s); });
     var order = {}; S.staff.forEach(function (p) { order[p.id] = p.order; });
-    var lines = [STORE_NAME[S.store] + ' ' + periodLabel(S.period) + (useFinal ? '' : '（作成中）'), ''];
+    var lines = [STORE_NAME[S.store] + ' ' + periodLabel(S.period) + (useFinal ? '' : S.draftNo === 2 ? '（作成中2）' : '（作成中）'), ''];
     S.dates.forEach(function (d) {
       var day = byDate[d]; if (!day || !day.length) return;
       day.sort(function (a, b) { return a.start - b.start || (order[a.staffId] - order[b.staffId]); });
@@ -689,8 +784,9 @@
   function doCopy() {
     var text = lineText();
     copyText(text).then(function () {
-      var warn = S.view === 'draft' && S.final.length && draftDiffersFromFinal();
-      toast(warn ? 'コピーしました（確定のあとに直した分は入っていません）' : 'コピーしました', warn ? '' : 'ok', 4500);
+      var two = S.view === 'draft2' && S.final.length > 0;
+      var warn = two || (S.view === 'draft' && S.final.length && draftDiffersFromFinal());
+      toast(two ? '確定の内容をコピーしました（作成中2ではありません）' : warn ? 'コピーしました（確定のあとに直した分は入っていません）' : 'コピーしました', warn ? '' : 'ok', 4500);
     }, function () { toast('コピーできませんでした。', 'err'); });
   }
 
@@ -718,7 +814,7 @@
     people.forEach(function (p) { inRows[p.id] = true; });
     for (var i = 0; i < list.length; i++) {
       var s = list[i], k = s.staffId + '|' + s.date;
-      if (idx[k]) return { error: '確定の中で、同じ人が同じ日に2回入っています（' + dayLabel(s.date) + '）。作成中で直して確定し直してください。' };
+      if (idx[k]) return { error: '確定の中で、同じ人が同じ日に2回入っています（' + dayLabel(s.date) + '）。作成中1で直して確定し直してください。' };
       idx[k] = s;
       if (!inRows[s.staffId]) {
         var p = personById(s.staffId);
@@ -851,7 +947,7 @@
       var share = false;
       try { share = !!(file && navigator.share && navigator.canShare && navigator.canShare({ files: [file] })); } catch (e2) { share = false; }
       var warn = S.final.length && draftDiffersFromFinal()
-        ? '<p class="note img-warn">確定のあとに作成中で直した分は入っていません。入れるときは確定し直してください。</p>' : '';
+        ? '<p class="note img-warn">確定のあとに作成中1で直した分は入っていません。入れるときは確定し直してください。</p>' : '';
       openModal('<div class="modal-box wide img-box"><h2>スタッフ用の画像（' + esc(STORE_NAME[store] + ' ' + periodLabel(period)) + '）</h2>' + warn +
         '<p class="note">確定したシフトの名前・時間・休憩だけを載せています（時間の合計や金額は載せません）。' +
         'うまく送れないときは、画像を長押し（Mac は右クリック）して保存してください。</p>' +
@@ -885,10 +981,14 @@
   function openHopeDialog() {
     if (!canEdit()) return;
     closeEditor(false);
+    var name = '作成中' + S.draftNo;
     openModal('<div class="modal-box"><h2>希望を読み込む</h2><p class="note" id="hpMsg">今のシフト表のタブを調べています…</p>' +
-      '<div class="tab-list" id="hpList"></div><div id="hpRes"></div>' +
+      '<div class="tab-list" id="hpList"></div>' +
+      '<p class="note">どちらのボタンでも、もう入っているシフトは消えません。<br>' +
+      '・希望として読み込む：空いている日に希望が薄く出ます。前に読み込んだ希望は、選んだタブの希望に入れ替わります。<br>' +
+      '・' + name + 'に入れる：空いている日だけに、シフトとして入れます。</p><div id="hpRes"></div>' +
       '<div class="modal-actions"><button type="button" data-act="hpHope" disabled>希望として読み込む</button>' +
-      '<button type="button" data-act="hpDraft" disabled>作成中に入れる</button>' +
+      '<button type="button" data-act="hpDraft" disabled>' + name + 'に入れる</button>' +
       '<button type="button" data-act="mclose">閉じる</button></div></div>');
     flushSave().then(function () { return S.api.hopeTabs({ store: S.store }); }).then(function (res) {
       var tabs = res.tabs || [];
@@ -902,14 +1002,15 @@
   }
   function runImport(as) {
     var r = document.querySelector('#modal input[name="hpTab"]:checked'); if (!r) return;
-    if (as === 'draft' && !window.confirm('作成中に入れます。すでにシフトが入っている日は上書きしません。よろしいですか？')) return;
+    var name = '作成中' + S.draftNo;
+    if (as === 'draft' && !window.confirm(name + 'に入れます。すでにシフトが入っている日は上書きしません。よろしいですか？')) return;
     var res = $('hpRes'); res.className = 'result'; res.textContent = '読み込み中です…';
     Array.prototype.forEach.call(document.querySelectorAll('#modal button[data-act^="hp"]'), function (b) { b.disabled = true; });
     flushSave().then(function (ok) {
       if (!ok) throw new Error('先に保存できていないため、読み込めませんでした。');
-      return S.api.importTab({ store: S.store, period: S.period, tab: r.value, as: as });
+      return S.api.importTab({ store: S.store, period: S.period, tab: r.value, as: as === 'draft' && S.draftNo === 2 ? 'draft2' : as });
     }).then(function (out) {
-      var msg = as === 'hope' ? '希望として読み込みました（' + (out.hopes ? out.hopes.length : 0) + '件）。' : '作成中に入れました' + (out.added !== undefined ? '（' + out.added + '件）' : '') + '。';
+      var msg = as === 'hope' ? '希望として読み込みました（' + (out.hopes ? out.hopes.length : 0) + '件）。' : name + 'に入れました' + (out.added !== undefined ? '（' + out.added + '件）' : '') + '。';
       if (out.unknownNames && out.unknownNames.length) msg += ' スタッフに無い名前があります：' + out.unknownNames.join('、');
       res.className = 'result'; res.textContent = msg;
       Array.prototype.forEach.call(document.querySelectorAll('#modal button[data-act^="hp"]'), function (b) { b.disabled = false; });
@@ -1008,7 +1109,7 @@
     var st = S.settings, edit = canEdit(), list = dayShiftsOf(date), byId = {};
     list.forEach(function (s) { byId[s.staffId] = s; });
     var people = rows().filter(function (p) { return byId[p.id]; });
-    var hopeOnly = S.view === 'draft' ? rows().filter(function (p) {
+    var hopeOnly = isDraft() ? rows().filter(function (p) {
       var hv = S.hopeIdx[p.id + '|' + date]; return !byId[p.id] && hv && typeof hv.start === 'number';
     }) : [];
     // 図の幅は勤務と、12時〜30時に収まる希望で決める（「23-39」のような書き間違いで図が伸びないように）
@@ -1018,11 +1119,11 @@
 
     var h = '<div class="modal-box wide dayview"><div class="dv-head">' +
       '<button type="button" data-act="dvDay" data-dir="-1"' + (i > 0 ? '' : ' disabled') + '>◀ 前の日</button>' +
-      '<h2>' + esc(STORE_NAME[S.store]) + '　' + dayLabel(date) + (S.view === 'final' ? '（確定）' : '') + '</h2>' +
+      '<h2>' + esc(STORE_NAME[S.store]) + '　' + dayLabel(date) + (S.view === 'final' ? '（確定）' : S.view === 'draft2' ? '（作成中2）' : '') + '</h2>' +
       '<button type="button" data-act="dvDay" data-dir="1"' + (i < S.dates.length - 1 ? '' : ' disabled') + '>次の日 ▶</button></div>';
     h += '<p class="note">' + (edit
       ? '休憩（濃い灰色）は横に引っ張るか、◀ ▶ で15分ずつ動かせます。点線の枠が、その人が休憩を置ける範囲です。'
-      : (S.view === 'final' ? '確定の内容です（見るだけ）。直すときは「作成中」で開いてください。' : '見るだけです。')) + '</p>';
+      : (S.view === 'final' ? '確定の内容です（見るだけ）。直すときは「作成中1」で開いてください。' : '見るだけです。')) + '</p>';
 
     h += '<div class="dv">';
     // 時刻の目盛り
@@ -1081,7 +1182,7 @@
       (st.breakWindow ? '<span><i class="lg-want"></i>休憩を取りたい時間（' + fmt(st.breakWindow[0]) + '〜' + fmt(st.breakWindow[1]) + '）</span>' : '') +
       '<span><i class="lg-closed"></i>営業時間の外</span>' + (hopeOnly.length ? '<span><i class="lg-hope"></i>希望（まだ入っていない）</span>' : '') + '</div>';
     // この日のチェック結果
-    if (S.view === 'draft') {
+    if (isDraft()) {
       var iss = S.check.issues.filter(function (x) { return x.dates.indexOf(date) >= 0 && !(x.level === 'reason' && x.overridden); });
       if (iss.length) {
         h += '<div class="dv-issues"><h3>この日のチェック結果</h3>';
@@ -1382,7 +1483,7 @@
     });
     $('viewSeg').addEventListener('click', function (e) {
       var b = e.target.closest('button[data-view]'); if (!b || b.dataset.view === S.view) return;
-      closeEditor(false); S.view = b.dataset.view; S.hl = ''; renderAll();
+      setView(b.dataset.view);
     });
     $('prevPeriod').addEventListener('click', function () { navigate(function () { S.period = shiftPeriod(S.period, -1); }); });
     $('nextPeriod').addEventListener('click', function () { navigate(function () { S.period = shiftPeriod(S.period, 1); }); });
@@ -1394,7 +1495,12 @@
     $('btnRules').addEventListener('click', function () { closeEditor(false); openRulesDialog(); });
     $('btnPunch').addEventListener('click', openPunchDialog);
     $('saveStatus').addEventListener('click', function () { if (S.saveState === 'error') flushSave(); });
-    $('banner').addEventListener('click', function (e) { if (e.target.closest('button[data-act="reload"]')) load(); });
+    $('banner').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-act]'); if (!b) return;
+      if (b.dataset.act === 'reload') load();
+      else if (b.dataset.act === 'copy1') copyDraft1();
+      else if (b.dataset.act === 'swap12') swapDrafts();
+    });
     $('panelToggle').addEventListener('click', function () { S.panelOpen = !S.panelOpen; renderPanel(); });
 
     var wrap = $('gridWrap');
@@ -1403,7 +1509,7 @@
       if (th && th.dataset.date && !S.loading && !S.loadError) { openDayView(th.dataset.date); return; }
       var td = e.target.closest('td.cell'); if (!td) return;
       selectCell(td);
-      if (S.view === 'draft') openEditor(td.dataset.s, td.dataset.d);
+      if (isDraft()) openEditor(td.dataset.s, td.dataset.d);
     });
     wrap.addEventListener('focusin', function (e) {
       var td = e.target.closest && e.target.closest('td.cell');
