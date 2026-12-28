@@ -746,7 +746,7 @@
     var byDate = {};
     list.forEach(function (s) { (byDate[s.date] = byDate[s.date] || []).push(s); });
     var order = {}; S.staff.forEach(function (p) { order[p.id] = p.order; });
-    var lines = [STORE_NAME[S.store] + ' ' + periodLabel(S.period) + (useFinal ? '' : '（作成中）'), ''];
+    var lines = [STORE_NAME[S.store] + ' ' + periodLabel(S.period) + (useFinal ? '' : S.draftNo === 2 ? '（作成中2）' : '（作成中）'), ''];
     S.dates.forEach(function (d) {
       var day = byDate[d]; if (!day || !day.length) return;
       day.sort(function (a, b) { return a.start - b.start || (order[a.staffId] - order[b.staffId]); });
