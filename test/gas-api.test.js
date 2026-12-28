@@ -246,6 +246,112 @@ t('週の上限：confirm は理由が要り、理由を書けば確定できる
   assert.strictEqual(ok.ok, true, JSON.stringify(ok));
 });
 
+/* ---------- 作成中2（別の案） ---------- */
+var D = '2027-02-1', DB = { start: 1140, len: 45 };
+function layerRows(layer, period) { return sheetRows('シフト').filter(function (r) { return r[0] === layer && r[2] === period; }); }
+function loadD() {   // shifts には前の月の作成中も入るので、この期間の分だけにして比べる
+  var l = authed({ action: 'load', store: STORE, period: D });
+  l.shifts = l.shifts.filter(function (x) { return x.date.slice(0, 7) === '2027-02'; });
+  return l;
+}
+
+t('作成中2：コピーで作成中1と同じ内容・同じ理由になり、作成中1と確定は変わらない', function () {
+  var s = authed({ action: 'save', store: STORE, period: D, baseRev: 0, overrides: { k1: '理由1' },
+    shifts: [shift(staffA.id, '2027-02-02', 870, 1380, DB), shift(staffB.id, '2027-02-03', 870, 1380, DB)] });
+  var c = authed({ action: 'confirm', store: STORE, period: D, baseRev: s.rev });
+  assert.strictEqual(c.ok, true, JSON.stringify(c));
+  var before = loadD();
+  assert.deepStrictEqual(before.shifts2, []);
+  assert.strictEqual(before.periodInfo.rev2, 0);
+  var r = authed({ action: 'draft2Copy', store: STORE, period: D, baseRev2: 0 });
+  assert.deepStrictEqual(copy(r), { ok: true, rev2: 1, count: 2 });
+  var l = loadD();
+  assert.deepStrictEqual(l.shifts, before.shifts);       // shifts には作成中2が混ざらない
+  assert.deepStrictEqual(l.shifts2, before.shifts);
+  assert.deepStrictEqual(l.final, before.final);
+  assert.deepStrictEqual(l.periodInfo.overrides2, { k1: '理由1' });
+  assert.strictEqual(l.periodInfo.status, 'final');      // 確定済みのまま
+  assert.strictEqual(l.periodInfo.rev, before.periodInfo.rev);
+  assert.strictEqual(l.periodInfo.confirmedAt, before.periodInfo.confirmedAt);
+});
+
+t('作成中2：保存しても作成中1・確定・状態は変わらない。古い番号は conflict', function () {
+  var before = loadD();
+  var two = [shift(staffA.id, '2027-02-05', 1140, 1410)];
+  var r = authed({ action: 'draft2Save', store: STORE, period: D, baseRev2: 1, shifts: two, overrides: { k2: '理由2' } });
+  assert.deepStrictEqual(copy(r), { ok: true, rev2: 2 });
+  assert.strictEqual(authed({ action: 'draft2Save', store: STORE, period: D, baseRev2: 1, shifts: [], overrides: {} }).code, 'conflict');
+  var l = loadD();
+  assert.strictEqual(l.shifts2.length, 1); assert.strictEqual(l.shifts2[0].date, '2027-02-05');
+  assert.deepStrictEqual(l.shifts, before.shifts); assert.deepStrictEqual(l.final, before.final);
+  assert.strictEqual(l.periodInfo.status, 'final');
+  assert.deepStrictEqual(l.periodInfo.overrides, { k1: '理由1' });
+  assert.deepStrictEqual(l.periodInfo.overrides2, { k2: '理由2' });
+  assert.strictEqual(authed({ action: 'draft2Save', store: STORE, period: D, shifts: [], overrides: {} }).code, 'bad'); // baseRev2 なし
+});
+
+t('作成中1の保存・確定・希望の読み込みをしても、作成中2は残る', function () {
+  var l0 = loadD();
+  var s = authed({ action: 'save', store: STORE, period: D, baseRev: l0.periodInfo.rev, shifts: l0.shifts, overrides: {} });
+  var c = authed({ action: 'confirm', store: STORE, period: D, baseRev: s.rev });
+  assert.strictEqual(c.ok, true, JSON.stringify(c));
+  assert.strictEqual(layerRows('final', D).length, 2);    // 確定に作成中2は入らない
+  var l = loadD();
+  assert.deepStrictEqual(l.shifts2, l0.shifts2);
+  assert.strictEqual(l.periodInfo.rev2, 2);
+  assert.deepStrictEqual(l.periodInfo.overrides2, { k2: '理由2' });
+});
+
+t('作成中2は、ほかの期間の時間の計算と前月の時間に入らない', function () {
+  var next = authed({ action: 'load', store: STORE, period: '2027-02-2' });
+  assert.ok(!next.shifts.some(function (x) { return x.date === '2027-02-05'; }));
+  assert.deepStrictEqual(next.shifts2, []);
+  var mar = authed({ action: 'load', store: STORE, period: '2027-03-1' });
+  assert.strictEqual(mar.prevMonthMin[staffA.id], 465);
+});
+
+t('入れ替え：作成中1と2の中身と理由が入れ替わり、確定は前のまま。もう一度で元に戻る', function () {
+  var a = loadD();
+  assert.strictEqual(authed({ action: 'draft2Swap', store: STORE, period: D, baseRev: a.periodInfo.rev - 1, baseRev2: a.periodInfo.rev2 }).code, 'conflict');
+  assert.strictEqual(authed({ action: 'draft2Swap', store: STORE, period: D, baseRev: a.periodInfo.rev, baseRev2: a.periodInfo.rev2 - 1 }).code, 'conflict');
+  var r = authed({ action: 'draft2Swap', store: STORE, period: D, baseRev: a.periodInfo.rev, baseRev2: a.periodInfo.rev2 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  var b = loadD();
+  assert.deepStrictEqual(b.shifts, a.shifts2); assert.deepStrictEqual(b.shifts2, a.shifts);
+  assert.deepStrictEqual(b.periodInfo.overrides, a.periodInfo.overrides2);
+  assert.deepStrictEqual(b.periodInfo.overrides2, a.periodInfo.overrides);
+  assert.deepStrictEqual(b.final, a.final);
+  assert.strictEqual(b.periodInfo.status, 'draft');
+  authed({ action: 'draft2Swap', store: STORE, period: D, baseRev: r.rev, baseRev2: r.rev2 });
+  var c = loadD();
+  assert.deepStrictEqual(c.shifts, a.shifts); assert.deepStrictEqual(c.shifts2, a.shifts2);
+});
+
+t('空の作成中1はコピーできず、空の作成中2とは入れ替えられない', function () {
+  var E = '2027-04-1';
+  assert.strictEqual(authed({ action: 'draft2Copy', store: STORE, period: E, baseRev2: 0 }).code, 'bad');
+  authed({ action: 'save', store: STORE, period: E, baseRev: 0, shifts: [shift(staffA.id, '2027-04-02', 870, 1380, DB)], overrides: {} });
+  assert.strictEqual(authed({ action: 'draft2Swap', store: STORE, period: E, baseRev: 1, baseRev2: 0 }).code, 'bad');
+  assert.strictEqual(authed({ action: 'load', store: STORE, period: E }).shifts.length, 1);
+});
+
+t('前からある「期間」タブ（7列）でも、中身を変えずに見出しを足して動く', function () {
+  var F3 = fakes.make(), ctx3 = loadGas(F3.sandbox);
+  F3.props.APP_KEY = KEY;
+  var sh = F3.active.insertSheet('期間');
+  sh.getRange(1, 1, 1, 7).setValues([['店舗', '期間', '状態', 'rev', '確定日時', '理由JSON', '希望タブ']]);
+  sh.getRange(2, 1, 1, 7).setNumberFormat('@');
+  sh.getRange(2, 1, 1, 7).setValues([[STORE, D, 'final', 5, '2027-01-25T00:00:00.000Z', '{"k":"v"}', 'タブ']]);
+  function call3(b) { return JSON.parse(ctx3.doPost({ postData: { contents: JSON.stringify(Object.assign({ k: KEY, store: STORE, period: D }, b)) } }).getContent()); }
+  var l = call3({ action: 'load' });
+  assert.strictEqual(l.periodInfo.rev2, 0); assert.deepStrictEqual(l.periodInfo.overrides2, {});
+  assert.strictEqual(call3({ action: 'draft2Save', baseRev2: 0, shifts: [shift('x1', '2027-02-02', 870, 1380, DB)], overrides: {} }).ok, true);
+  assert.deepStrictEqual(copy(sh.getRange(1, 8, 1, 2).getValues()[0]), ['作成中2のrev', '作成中2の理由JSON']);
+  var p = call3({ action: 'load' }).periodInfo;
+  assert.strictEqual(p.rev, 5); assert.strictEqual(p.rev2, 1); assert.strictEqual(p.status, 'final');
+  assert.strictEqual(p.hopeTab, 'タブ'); assert.deepStrictEqual(p.overrides, { k: 'v' });
+});
+
 t('設定が未入力なら確定できない（上限の確認がすり抜けない）', function () {
   setOverride('');
   var J = '2027-01-2';
@@ -297,6 +403,20 @@ t('hopeTabs / importTab（外部のシフト表は偽物）', function () {
   assert.strictEqual(added[0].brkManual, false);
   var again = authed({ action: 'importTab', store: STORE, period: P, tab: '12/16-12/31', as: 'draft' });
   assert.strictEqual(again.added, 0);  // すでにある日は触らない
+
+  // 作成中2へ：作成中1とは別に空いている日を見る。作成中1の rev は動かない
+  var i2 = authed({ action: 'importTab', store: STORE, period: P, tab: '12/16-12/31', as: 'draft2' });
+  assert.ok(i2.added >= 1); assert.strictEqual(i2.rev2, 1); assert.strictEqual(i2.rev, again.rev);
+  var l2 = authed({ action: 'load', store: STORE, period: P });
+  assert.strictEqual(l2.shifts2.length, i2.added);
+  assert.strictEqual(authed({ action: 'importTab', store: STORE, period: P, tab: '12/16-12/31', as: 'draft2' }).added, 0);
+  assert.strictEqual(authed({ action: 'importTab', store: STORE, period: P, tab: '12/16-12/31', as: 'draft3' }).code, 'bad');
+});
+
+t('希望の読み込みは、入っているシフト（作成中1・2・確定）を1件も変えない', function () {
+  var a = sheetRows('シフト');
+  assert.strictEqual(authed({ action: 'importTab', store: STORE, period: P, tab: '12/16-12/31', as: 'hope' }).ok, true);
+  assert.deepStrictEqual(copy(sheetRows('シフト')), copy(a));
 });
 
 console.log('\n' + passed + ' 件 OK');

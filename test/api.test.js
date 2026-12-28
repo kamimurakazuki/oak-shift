@@ -117,6 +117,30 @@ var loaded;
     assert.strictEqual(st.staff.length, 9);
     assert.ok(st.staff.every(function (x) { return x.id; }));
   });
+  await t('作成中2：コピー・保存・入れ替え（作成中1と確定はそのまま）', async function () {
+    var q = { store: store, period: period }, ids = {};
+    var a = await api.load(q);
+    a.staff.forEach(function (p) { if (p.store === store) ids[p.id] = 1; });
+    var dates = R.periodDates(period);
+    var own = function (l) { return l.shifts.filter(function (s) { return ids[s.staffId] && dates.indexOf(s.date) >= 0; }); };
+    var sig = function (list) { return list.map(function (s) { return s.staffId + s.date + s.start + '-' + s.end; }).sort(); };
+    assert.deepStrictEqual(a.shifts2, []);
+    await fails(api.draft2Swap(Object.assign({ baseRev: a.periodInfo.rev, baseRev2: 0 }, q)), 'bad');
+    var c = await api.draft2Copy(Object.assign({ baseRev2: 0 }, q));
+    assert.strictEqual(c.rev2, 1); assert.strictEqual(c.count, own(a).length);
+    var b = await api.load(q);
+    assert.deepStrictEqual(sig(b.shifts2), sig(own(a)));
+    assert.strictEqual(b.periodInfo.status, 'final'); assert.strictEqual(b.periodInfo.rev, a.periodInfo.rev);
+    await fails(api.draft2Save(Object.assign({ baseRev2: 0, shifts: [], overrides: {} }, q)), 'conflict');
+    await api.draft2Save(Object.assign({ baseRev2: 1, shifts: b.shifts2.slice(0, 3), overrides: { k: 'v' } }, q));
+    var d = await api.load(q);
+    assert.strictEqual(d.shifts2.length, 3); assert.deepStrictEqual(sig(own(d)), sig(own(a)));
+    await api.draft2Swap(Object.assign({ baseRev: d.periodInfo.rev, baseRev2: 2 }, q));
+    var e = await api.load(q);
+    assert.strictEqual(own(e).length, 3); assert.deepStrictEqual(sig(e.shifts2), sig(own(a)));
+    assert.deepStrictEqual(e.periodInfo.overrides, { k: 'v' });
+    assert.strictEqual(e.final.length, a.final.length);
+  });
   await t('RemoteApi：送り方・conflict・通信失敗', async function () {
     var calls = [], mode = 'ok';
     global.fetch = function (url, init) {

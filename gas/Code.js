@@ -7,7 +7,7 @@
  *
  * 注意：Apps Script では gas/ の全ファイルが同じ場所に読み込まれる。
  * ファイルをまたぐ名前（関数・var）はぶつからないようにし、OakRules は関数の中でだけ参照する。
- * 版：2026-12-24（打刻と日報）
+ * 版：2026-12-28（作成中2）
  */
 
 var APP_KEY_PROP = 'APP_KEY';
@@ -68,6 +68,9 @@ function handleRequest_(e) {
     case 'load': body = actionLoad_(req); break;
     case 'save': body = actionSave_(req); break;
     case 'confirm': body = actionConfirm_(req); break;
+    case 'draft2Save': body = actionDraft2Save_(req); break;
+    case 'draft2Copy': body = actionDraft2Copy_(req); break;
+    case 'draft2Swap': body = actionDraft2Swap_(req); break;
     case 'hopeTabs': body = actionHopeTabs_(req); break;
     case 'importTab': body = actionImportTab_(req); break;
     case 'staffSave': body = actionStaffSave_(req); break;

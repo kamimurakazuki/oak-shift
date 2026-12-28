@@ -138,7 +138,7 @@ function actionImportTab_(req) {
   var store = reqStore_(req), period = reqPeriod_(req);
   var tab = typeof req.tab === 'string' ? req.tab : '';
   if (!tab || tab.length > 100) throw new AppError('タブ名が正しくありません。', 'bad');
-  if (req.as !== 'hope' && req.as !== 'draft') throw new AppError('取り込み先（hope か draft）が正しくありません。', 'bad');
+  if (['hope', 'draft', 'draft2'].indexOf(req.as) < 0) throw new AppError('取り込み先（hope か draft か draft2）が正しくありません。', 'bad');
 
   var book = openShiftBook_(store);
   var sheet = book.getSheetByName(tab);
@@ -185,7 +185,7 @@ function actionImportTab_(req) {
     // 作成中に入れる：すでにその人のその日があれば触らない。休憩は画面が置く
     var recs = readShiftRecs_(), have = {};
     recs.forEach(function (x) {
-      if (x.layer === 'draft' && x.store === store && x.period === period) have[x.shift.staffId + '|' + x.shift.date] = true;
+      if (isOwnRec_(x, req.as, store, period)) have[x.shift.staffId + '|' + x.shift.date] = true;
     });
     var added = [];
     matched.forEach(function (m) {
@@ -194,14 +194,14 @@ function actionImportTab_(req) {
         if (!v || typeof v !== 'object' || v.note !== undefined || !importIsNum_(v.start) || !(v.end > v.start)) return;
         if (have[m.staff.id + '|' + d]) return;
         have[m.staff.id + '|' + d] = true;
-        added.push({ layer: 'draft', store: store, period: period, shift: { staffId: m.staff.id, date: d, start: v.start, end: v.end, brk: null, brkManual: false, note: '' } });
+        added.push({ layer: req.as, store: store, period: period, shift: { staffId: m.staff.id, date: d, start: v.start, end: v.end, brk: null, brkManual: false, note: '' } });
       });
     });
     if (added.length) replaceRows_(TAB.shift, recsToRows_(recs.concat(added)));
-    info.rev += 1;
-    info.status = 'draft';
+    if (req.as === 'draft2') { info.rev2 += 1; ensureHeaders_(TAB.period); }   // 作成中1と確定の状態はそのまま
+    else { info.rev += 1; info.status = 'draft'; }
     writePeriod_(info);
-    appendLog_('作成中へ取り込み', store, period, tab + '・' + added.length + '件');
-    return { added: added.length, unknownNames: unknown, rev: info.rev };
+    appendLog_(req.as === 'draft2' ? '作成中2へ取り込み' : '作成中へ取り込み', store, period, tab + '・' + added.length + '件');
+    return { added: added.length, unknownNames: unknown, rev: info.rev, rev2: info.rev2 };
   });
 }
